@@ -1115,6 +1115,27 @@ def extract_universal_video_info(url: str, auth_config: Optional[Dict[str, Any]]
     # Sort highest quality first
     video_formats.sort(key=lambda x: x['height'], reverse=True)
 
+    # Fallback entry if site doesn't report resolution height (e.g. direct/some social streams)
+    if not video_formats and (formats or info.get('url')):
+        f_size = info.get('filesize') or info.get('filesize_approx') or 0
+        video_formats.append({
+            'format_id': 'bestvideo+bestaudio/best',
+            'height': 720,
+            'fps': 30,
+            'label': 'Best Available Quality',
+            'size_str': format_bytes(f_size) if f_size else 'Unknown',
+            'codec': info.get('vcodec', 'auto') or 'auto',
+            'ext': info.get('ext', 'mp4') or 'mp4',
+        })
+
+    def _safe_int_str(val):
+        if not val:
+            return 'N/A'
+        try:
+            return f"{int(val):,}"
+        except (ValueError, TypeError):
+            return str(val)
+
     return {
         'title': title,
         'uploader': uploader,
@@ -1127,8 +1148,8 @@ def extract_universal_video_info(url: str, auth_config: Optional[Dict[str, Any]]
         'download_url': resolved_via if resolved_via else webpage_url,
         'resolved_via': resolved_via,
         'description': description,
-        'view_count': f"{view_count:,}" if view_count else 'N/A',
-        'like_count': f"{like_count:,}" if like_count else 'N/A',
+        'view_count': _safe_int_str(view_count),
+        'like_count': _safe_int_str(like_count),
         'upload_date': upload_date,
         'video_formats': video_formats,
         'audio_formats': audio_formats,

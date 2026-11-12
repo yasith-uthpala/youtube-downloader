@@ -44,9 +44,6 @@ class ModernYouTubeDownloader(ctk.CTk):
         self.active_download_url = None
         self.download_destination = ytdlp_service.DOWNLOADS_DIR
 
-        # Link Grabber State
-        self.grabbed_links = []  # list of dicts: { url, name, type, size_str, size_bytes, status }
-
         # Playlist Downloader State
         self.playlist_data = None
         self.playlist_vars = {}
@@ -86,7 +83,7 @@ class ModernYouTubeDownloader(ctk.CTk):
 
         sub_lbl = ctk.CTkLabel(
             brand_frame,
-            text="All Qualities & Link Grabber",
+            text="YouTube & Universal Video Downloader",
             font=ctk.CTkFont(size=11),
             text_color="#94a3b8"
         )
@@ -98,8 +95,7 @@ class ModernYouTubeDownloader(ctk.CTk):
         nav_items = [
             ("single", "🎬  Single Downloader"),
             ("playlist", "📑  Playlist Downloader"),
-            ("universal", "🌐  Universal Downloader"),
-            ("grabber", "🧲  Link Grabber (Bulk)"),
+            ("universal", "🌐  Universal Video Downloader"),
             ("settings", "⚙️  Settings & Privacy"),
         ]
 
@@ -149,7 +145,6 @@ class ModernYouTubeDownloader(ctk.CTk):
             "single": self._build_single_downloader_frame(),
             "playlist": self._build_playlist_downloader_frame(),
             "universal": self._build_universal_downloader_frame(),
-            "grabber": self._build_link_grabber_frame(),
             "settings": self._build_settings_frame()
         }
 
@@ -844,8 +839,14 @@ class ModernYouTubeDownloader(ctk.CTk):
         if duration: meta_parts.append(f"🕐 {duration}")
         if views and views != 'N/A': meta_parts.append(f"👁 {views} views")
 
+        resolved_via = data.get('resolved_via')
+        if resolved_via:
+            status_txt = f"✓ Video found via embedded player at {extractor} — {len(data.get('video_formats', []))} resolutions, {len(data.get('audio_formats', []))} audio streams available."
+        else:
+            status_txt = f"✓ Video found on {extractor} — {len(data.get('video_formats', []))} resolutions, {len(data.get('audio_formats', []))} audio streams available."
+
         self.universal_status_lbl.configure(
-            text=f"✓ Video found on {extractor} — {len(data.get('video_formats', []))} resolutions, {len(data.get('audio_formats', []))} audio streams available.",
+            text=status_txt,
             text_color="#34d399"
         )
 
@@ -1008,122 +1009,7 @@ class ModernYouTubeDownloader(ctk.CTk):
         )
 
     # ==========================================
-    # TAB 4: LINK GRABBER & BULK DOWNLOADER
-    # ==========================================
-
-    def _build_link_grabber_frame(self):
-        container = ctk.CTkScrollableFrame(self.content_area, fg_color="transparent")
-
-        card = ctk.CTkFrame(container, fg_color="#111827", corner_radius=12, border_width=1, border_color="#1f2937")
-        card.pack(fill="x", padx=16, pady=16, ipady=8)
-
-        ctk.CTkLabel(
-            card,
-            text="🧲  Link Grabber & Bulk Downloader",
-            font=ctk.CTkFont(size=16, weight="bold"),
-            text_color="#ffffff"
-        ).pack(anchor="w", padx=16, pady=(10, 2))
-
-        ctk.CTkLabel(
-            card,
-            text="Paste multiple URLs (or a block of text containing links) for games, zip files, mods, and videos:",
-            font=ctk.CTkFont(size=11),
-            text_color="#94a3b8"
-        ).pack(anchor="w", padx=16, pady=(0, 10))
-
-        # Text area for bulk URLs
-        self.bulk_text = ctk.CTkTextbox(
-            card,
-            height=130,
-            font=ctk.CTkFont(size=12, family="Consolas"),
-            fg_color="#030712",
-            border_color="#374151",
-            border_width=1
-        )
-        self.bulk_text.pack(fill="x", padx=16, pady=(0, 10))
-        self.bulk_text.insert("1.0", "# Paste multiple links here (one per line or inside text):\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ\nhttps://www.youtube.com/watch?v=jNQXAC9IVRw\n")
-
-        # Action Buttons
-        btn_row = ctk.CTkFrame(card, fg_color="transparent")
-        btn_row.pack(fill="x", padx=16, pady=(0, 8))
-
-        grab_btn = ctk.CTkButton(
-            btn_row,
-            text="🔍 Analyze & Grab Links",
-            width=170,
-            height=36,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color="#dc2626",
-            hover_color="#b91c1c",
-            command=self.parse_and_grab_links
-        )
-        grab_btn.pack(side="left", padx=(0, 10))
-
-        clear_btn = ctk.CTkButton(
-            btn_row,
-            text="Clear Text",
-            width=100,
-            height=36,
-            font=ctk.CTkFont(size=12),
-            fg_color="#1f2937",
-            hover_color="#374151",
-            command=lambda: self.bulk_text.delete("1.0", "end")
-        )
-        clear_btn.pack(side="left")
-
-        self.grabber_status_lbl = ctk.CTkLabel(
-            card,
-            text="Ready to grab links.",
-            font=ctk.CTkFont(size=11),
-            text_color="#94a3b8"
-        )
-        self.grabber_status_lbl.pack(anchor="w", padx=16, pady=(4, 2))
-
-        # Grabbed Links Table Frame
-        self.grabbed_table_card = ctk.CTkFrame(container, fg_color="#111827", corner_radius=12, border_width=1, border_color="#1f2937")
-        self.grabbed_table_card.pack(fill="both", expand=True, padx=16, pady=(0, 20))
-
-        tbl_header = ctk.CTkFrame(self.grabbed_table_card, fg_color="transparent")
-        tbl_header.pack(fill="x", padx=16, pady=(12, 8))
-
-        ctk.CTkLabel(
-            tbl_header,
-            text="Grabbed Links Package",
-            font=ctk.CTkFont(size=14, weight="bold"),
-            text_color="#ffffff"
-        ).pack(side="left")
-
-        self.start_all_btn = ctk.CTkButton(
-            tbl_header,
-            text="⬇ Download All Items",
-            width=160,
-            height=32,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color="#059669",
-            hover_color="#047857",
-            command=self.start_all_grabbed_downloads
-        )
-        self.start_all_btn.pack(side="right", padx=(8, 0))
-
-        self.open_all_btn = ctk.CTkButton(
-            tbl_header,
-            text="🌐 Open All in Browser",
-            width=150,
-            height=32,
-            font=ctk.CTkFont(size=12),
-            fg_color="#1f2937",
-            hover_color="#374151",
-            command=self.open_all_grabbed_in_browser
-        )
-        self.open_all_btn.pack(side="right")
-
-        self.grabbed_items_frame = ctk.CTkFrame(self.grabbed_table_card, fg_color="transparent")
-        self.grabbed_items_frame.pack(fill="both", expand=True, padx=16, pady=(0, 12))
-
-        return container
-
-    # ==========================================
-    # TAB 3: SETTINGS & PRIVACY
+    # TAB 4: SETTINGS & PRIVACY
     # ==========================================
     def _build_settings_frame(self):
         container = ctk.CTkScrollableFrame(self.content_area, fg_color="transparent")
@@ -1141,7 +1027,7 @@ class ModernYouTubeDownloader(ctk.CTk):
 
         ctk.CTkLabel(
             folder_card,
-            text="Choose where all videos, audio files, and grabbed games/archives are saved:",
+            text="Choose where all downloaded videos, playlists, and audio files are saved:",
             font=ctk.CTkFont(size=11),
             text_color="#94a3b8"
         ).pack(anchor="w", padx=16, pady=(0, 8))
@@ -1998,365 +1884,6 @@ class ModernYouTubeDownloader(ctk.CTk):
                 self.open_downloads_folder()
         except Exception:
             self.open_downloads_folder()
-
-    # ==========================================
-    # LOGIC: LINK GRABBER (BULK / GAMES / ZIP)
-    # ==========================================
-    def parse_and_grab_links(self):
-        text = self.bulk_text.get("1.0", "end")
-        raw_urls = re.findall(r'https?://[^\s<>"]+|www\.[^\s<>"]+', text)
-        raw_urls = list(dict.fromkeys(raw_urls))
-
-        if not raw_urls:
-            self.grabber_status_lbl.configure(text="No valid URLs found in text.", text_color="#f87171")
-            return
-
-        self.grabber_status_lbl.configure(text=f"Analyzing {len(raw_urls)} links & unpacking paste containers...", text_color="#fbbf24")
-        threading.Thread(target=self._inspect_links_worker, args=(raw_urls,), daemon=True).start()
-
-    def _inspect_links_worker(self, raw_urls):
-        expanded_urls = []
-        for u in raw_urls:
-            # Check if this is a PrivateBin / FitGirl paste URL
-            if "paste" in u or ("?" in u and "#" in u):
-                unpacked = ytdlp_service.unpack_paste_urls(u)
-                if unpacked and len(unpacked) > 1:
-                    expanded_urls.extend(unpacked)
-                    continue
-            expanded_urls.append(u)
-
-        expanded_urls = list(dict.fromkeys(expanded_urls))
-        self.grabbed_links = []
-
-        for u in expanded_urls:
-            is_yt = "youtube.com" in u or "youtu.be" in u
-            name = u
-            size_str = "Checking..."
-
-            # Extract clean filename from URL fragment (e.g. #Way_of_the_Hunter_...part01.rar)
-            parsed_u = urllib.parse.urlparse(u)
-            if parsed_u.fragment:
-                name = urllib.parse.unquote(parsed_u.fragment)
-            else:
-                p_name = os.path.basename(parsed_u.path)
-                if p_name and len(p_name) > 3:
-                    name = urllib.parse.unquote(p_name)
-
-            lower_name = name.lower()
-            if is_yt:
-                name = "YouTube Video Stream"
-                size_str = "Adaptive"
-                item_type = "🎬 Video"
-            elif ".part" in lower_name and ".rar" in lower_name or lower_name.endswith(".rar"):
-                item_type = "🧩 RAR Part"
-            elif lower_name.endswith((".zip", ".7z", ".tar", ".gz")):
-                item_type = "📦 Archive"
-            elif lower_name.endswith((".iso", ".bin")):
-                item_type = "💿 Disc ISO"
-            elif lower_name.endswith((".exe", ".msi")):
-                item_type = "💻 Installer"
-            else:
-                item_type = "📁 File / Host"
-
-            if not is_yt and size_str == "Checking...":
-                try:
-                    req = urllib.request.Request(u, method="HEAD", headers={'User-Agent': 'Mozilla/5.0'})
-                    with urllib.request.urlopen(req, timeout=3) as resp:
-                        cl = resp.headers.get('Content-Length')
-                        cd = resp.headers.get('Content-Disposition')
-                        if cd and 'filename=' in cd:
-                            found = re.findall(r'filename="?([^";]+)"?', cd)
-                            if found:
-                                name = found[0]
-                        if cl and cl.isdigit():
-                            size_str = ytdlp_service.format_bytes(int(cl))
-                        else:
-                            size_str = "Direct Stream"
-                except Exception:
-                    size_str = "File Host"
-
-            self.grabbed_links.append({
-                'url': u,
-                'name': name,
-                'type': item_type,
-                'size_str': size_str,
-                'status': 'Ready',
-                'task_id': None
-            })
-
-        self.after(0, self._render_grabbed_items)
-
-    def _render_grabbed_items(self):
-        for widget in self.grabbed_items_frame.winfo_children():
-            widget.destroy()
-
-        count = len(self.grabbed_links)
-        self.grabber_status_lbl.configure(
-            text=f"✓ Grabbed {count} items! You can download individual files or start the whole batch.",
-            text_color="#34d399"
-        )
-
-        for idx, item in enumerate(self.grabbed_links):
-            row = ctk.CTkFrame(self.grabbed_items_frame, fg_color="#030712", corner_radius=8, height=48)
-            row.pack(fill="x", pady=2)
-            row.pack_propagate(False)
-
-            # Badge
-            badge_color = "#38bdf8" if "Video" in item['type'] else ("#a78bfa" if "RAR" in item['type'] else "#34d399")
-            ctk.CTkLabel(
-                row,
-                text=f"{item['type']}",
-                font=ctk.CTkFont(size=11, weight="bold"),
-                fg_color="#1e293b",
-                text_color=badge_color,
-                corner_radius=4,
-                width=100
-            ).pack(side="left", padx=(10, 8), pady=8)
-
-            # File name
-            name_display = item['name']
-            if len(name_display) > 52:
-                name_display = name_display[:50] + "..."
-            ctk.CTkLabel(
-                row,
-                text=name_display,
-                font=ctk.CTkFont(size=12, weight="bold"),
-                text_color="#ffffff",
-                anchor="w"
-            ).pack(side="left", padx=(0, 10))
-
-            # File size
-            ctk.CTkLabel(
-                row,
-                text=f"Size: {item['size_str']}",
-                font=ctk.CTkFont(size=11),
-                text_color="#94a3b8"
-            ).pack(side="left", padx=(0, 10))
-
-            # Status label
-            item_status = ctk.CTkLabel(
-                row,
-                text=item['status'],
-                font=ctk.CTkFont(size=11),
-                text_color="#34d399" if item['status'] == 'Completed' else ("#f87171" if 'Fail' in item['status'] else "#f59e0b")
-            )
-            item_status.pack(side="right", padx=(8, 12))
-            item['status_lbl'] = item_status
-
-            # Individual Download Button
-            dl_btn = ctk.CTkButton(
-                row,
-                text="⬇ Download",
-                width=100,
-                height=28,
-                font=ctk.CTkFont(size=11, weight="bold"),
-                fg_color="#dc2626",
-                hover_color="#b91c1c",
-                command=lambda i=idx: self.start_individual_grabbed_download(i)
-            )
-            dl_btn.pack(side="right", padx=(4, 6))
-            item['dl_btn'] = dl_btn
-
-            # Browser Open Button (handles Cloudflare/Turnstile hosts seamlessly)
-            br_btn = ctk.CTkButton(
-                row,
-                text="🌐 Open",
-                width=65,
-                height=28,
-                font=ctk.CTkFont(size=11),
-                fg_color="#1f2937",
-                hover_color="#374151",
-                command=lambda u=item['url']: webbrowser.open(u)
-            )
-            br_btn.pack(side="right", padx=(4, 4))
-
-    def open_all_grabbed_in_browser(self):
-        if not self.grabbed_links:
-            return
-        for item in self.grabbed_links:
-            try:
-                webbrowser.open(item['url'])
-                time.sleep(0.15)
-            except Exception:
-                pass
-
-    def start_individual_grabbed_download(self, item_index):
-        if item_index >= len(self.grabbed_links):
-            return
-        item = self.grabbed_links[item_index]
-        u = item['url']
-        is_yt = "youtube.com" in u or "youtu.be" in u
-
-        # Show bottom dock
-        self.active_download_url = u
-        self.dock_browser_btn.pack_forget()
-        self.bottom_dock.grid(row=1, column=1, sticky="ew", padx=16, pady=(4, 14))
-        self.dock_title_lbl.configure(text=f"Downloading: {item['name'][:45]}")
-        self.dock_status_lbl.configure(text="Connecting to download stream...")
-        self.dock_percent_lbl.configure(text="0%")
-        self.dock_progress.set(0.0)
-        self.dock_cancel_btn.configure(text="✕ Cancel", state="normal")
-
-        if 'dl_btn' in item and item['dl_btn']:
-            item['dl_btn'].configure(text="Downloading...", state="disabled", fg_color="#78350f")
-
-        if is_yt:
-            t_id = ytdlp_service.start_download_task(
-                url=u,
-                download_type="video",
-                format_id="best",
-                auth_config=self._get_auth_config(),
-                quality_label="Grabbed Video"
-            )
-        else:
-            t_id = ytdlp_service.start_direct_download_task(
-                url=u,
-                destination_dir=self.download_destination,
-                custom_filename=item['name'],
-                quality_label="Grabbed File"
-            )
-
-        self.active_task_id = t_id
-        self.tracking_active = True
-
-        def monitor_worker():
-            while self.tracking_active:
-                t = ytdlp_service.get_task_status(t_id)
-                if not t:
-                    break
-                st = t.get('status')
-                pct = t.get('progress', 0.0)
-                speed = t.get('speed', '--')
-                eta = t.get('eta', '--')
-
-                self.after(0, lambda s=st, p=pct, sp=speed: self._update_item_status(item, s, p, sp))
-                self.after(0, lambda p=pct/100.0, pi=int(pct), sp=speed, e=eta, s=st: self._update_dock_ui(p, pi, sp, e, s))
-
-                if st in ['completed', 'error', 'cancelled']:
-                    self.tracking_active = False
-                    if st == 'completed':
-                        item['status'] = 'Completed'
-                        self.after(0, lambda it=item: self._on_item_download_success(it))
-                    elif st == 'error':
-                        err = t.get('error', 'Error')
-                        item['status'] = 'Failed'
-                        self.after(0, lambda it=item, er=err: self._on_item_download_error(it, er))
-                    break
-                time.sleep(0.5)
-
-        threading.Thread(target=monitor_worker, daemon=True).start()
-
-    def start_all_grabbed_downloads(self):
-        if not self.grabbed_links:
-            return
-
-        self.start_all_btn.configure(state="disabled", text="Downloading Batch...")
-        # Note: Do NOT call self.select_tab("single") -- Stay on Link Grabber!
-        self.bottom_dock.grid(row=1, column=1, sticky="ew", padx=16, pady=(4, 14))
-
-        def batch_worker():
-            total = len(self.grabbed_links)
-            for idx, item in enumerate(self.grabbed_links):
-                if item.get('status') == 'Completed':
-                    continue
-
-                u = item['url']
-                is_yt = "youtube.com" in u or "youtu.be" in u
-
-                self.after(0, lambda i=idx+1, tot=total, n=item['name']: (
-                    self.start_all_btn.configure(text=f"Batch: {i}/{tot}"),
-                    self.dock_title_lbl.configure(text=f"[{i}/{tot}] {n[:45]}")
-                ))
-
-                if is_yt:
-                    t_id = ytdlp_service.start_download_task(
-                        url=u,
-                        download_type="video",
-                        format_id="best",
-                        auth_config=self._get_auth_config(),
-                        quality_label=f"Batch {idx+1}/{total}"
-                    )
-                else:
-                    t_id = ytdlp_service.start_direct_download_task(
-                        url=u,
-                        destination_dir=self.download_destination,
-                        custom_filename=item['name'],
-                        quality_label=f"Batch {idx+1}/{total}"
-                    )
-
-                self.active_task_id = t_id
-                self.tracking_active = True
-
-                while True:
-                    t = ytdlp_service.get_task_status(t_id)
-                    if not t:
-                        break
-                    st = t.get('status')
-                    pct = t.get('progress', 0.0)
-                    speed = t.get('speed', '--')
-                    eta = t.get('eta', '--')
-
-                    self.after(0, lambda s=st, p=pct, sp=speed, it=item: self._update_item_status(it, s, p, sp))
-                    self.after(0, lambda p=pct/100.0, pi=int(pct), sp=speed, e=eta, s=st: self._update_dock_ui(p, pi, sp, e, s))
-
-                    if st in ['completed', 'error', 'cancelled']:
-                        if st == 'completed':
-                            item['status'] = 'Completed'
-                            self.after(0, lambda it=item: self._on_item_download_success(it))
-                        elif st == 'error':
-                            err = t.get('error', 'Error')
-                            item['status'] = 'Failed'
-                            self.after(0, lambda it=item, er=err: self._on_item_download_error(it, er))
-                        break
-                    time.sleep(0.5)
-
-            self.after(0, lambda: self.start_all_btn.configure(state="normal", text="⬇ Download All Items"))
-            self.after(0, self.open_downloads_folder)
-
-        threading.Thread(target=batch_worker, daemon=True).start()
-
-    def _update_item_status(self, item, status, pct, speed):
-        lbl = item.get('status_lbl')
-        if lbl:
-            if status == 'downloading':
-                lbl.configure(text=f"{int(pct)}% ({speed})", text_color="#38bdf8")
-            elif status == 'completed':
-                lbl.configure(text="✓ Done", text_color="#34d399")
-            elif status == 'error':
-                lbl.configure(text="Failed", text_color="#f87171")
-
-    def _on_item_download_success(self, item):
-        if 'dl_btn' in item and item['dl_btn']:
-            item['dl_btn'].configure(text="✓ Done", state="disabled", fg_color="#064e3b")
-        if 'status_lbl' in item and item['status_lbl']:
-            item['status_lbl'].configure(text="✓ Saved", text_color="#34d399")
-        self.dock_status_lbl.configure(text=f"✓ Downloaded: {item['name'][:40]}")
-
-    def _on_item_download_error(self, item, err):
-        is_cf = "403" in err or "Cloudflare" in err
-        self.active_download_url = item.get('url')
-        if 'status_lbl' in item and item['status_lbl']:
-            if is_cf:
-                item['status_lbl'].configure(text="Cloudflare Protected", text_color="#f87171")
-            else:
-                item['status_lbl'].configure(text=f"Failed: {err[:20]}", text_color="#f87171")
-        if 'dl_btn' in item and item['dl_btn']:
-            if is_cf:
-                item['dl_btn'].configure(
-                    text="🌐 Browser DL",
-                    state="normal",
-                    fg_color="#b45309",
-                    command=lambda u=item['url']: webbrowser.open(u)
-                )
-            else:
-                item['dl_btn'].configure(text="Retry", state="normal", fg_color="#1f2937")
-
-        if is_cf:
-            self.dock_status_lbl.configure(text="Cloudflare Turnstile verification required. Click 'Open in Browser' to download.")
-            self.dock_browser_btn.pack(side="right", padx=(0, 8))
-        else:
-            self.dock_browser_btn.pack_forget()
-            self.dock_status_lbl.configure(text=f"Error: {err}")
 
     # ==========================================
     # LOGIC: MULTI-DOWNLOAD MANAGER & PROGRESS
