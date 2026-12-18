@@ -51,7 +51,10 @@ class ModernYouTubeDownloader(ctk.CTk):
 
         # Universal Downloader State
         self.universal_video_data = None
-        self.universal_adv_visible = False
+        self.universal_resources = []
+        self.universal_quick_map = {}
+        self.universal_resource_map = {}
+        self.universal_adv_visible = True
 
         self._build_ui()
         self.select_tab("single")
@@ -614,7 +617,7 @@ class ModernYouTubeDownloader(ctk.CTk):
 
         ctk.CTkLabel(
             hero,
-            text="Download videos from 1,750+ sites: Twitter/X, TikTok, Instagram, Reddit, Vimeo, Twitch, Facebook, Dailymotion and more.",
+            text="Extract and download video resources from 1,750+ supported sites OR any website with embedded players/streams, with full quality selection.",
             font=ctk.CTkFont(size=11),
             text_color="#94a3b8"
         ).pack(anchor="w", padx=16, pady=(0, 10))
@@ -622,7 +625,7 @@ class ModernYouTubeDownloader(ctk.CTk):
         # Supported sites pill strip
         sites_row = ctk.CTkFrame(hero, fg_color="transparent")
         sites_row.pack(anchor="w", padx=16, pady=(0, 10))
-        for site in ["Twitter/X", "TikTok", "Instagram", "Reddit", "Vimeo", "Twitch", "Facebook", "Dailymotion", "SoundCloud", "Bilibili"]:
+        for site in ["Twitter/X", "TikTok", "Instagram", "Reddit", "Vimeo", "Twitch", "Facebook", "Dailymotion", "HLS / MP4", "Any Embedded Video"]:
             ctk.CTkLabel(
                 sites_row,
                 text=site,
@@ -639,7 +642,7 @@ class ModernYouTubeDownloader(ctk.CTk):
 
         self.universal_url_entry = ctk.CTkEntry(
             in_row,
-            placeholder_text="Paste any video URL (Twitter, TikTok, Instagram, Vimeo, Twitch...)",
+            placeholder_text="Paste any website or video URL (Twitter, TikTok, Instagram, Vimeo, blogs, embedded players, .m3u8, .mp4...)",
             height=42,
             font=ctk.CTkFont(size=12),
             fg_color="#030712",
@@ -664,7 +667,7 @@ class ModernYouTubeDownloader(ctk.CTk):
         self.universal_fetch_btn.pack(side="left")
 
         self.universal_status_lbl = ctk.CTkLabel(
-            hero, text="Enter any video URL above and click Analyze.",
+            hero, text="Enter any website or video URL above and click Analyze.",
             font=ctk.CTkFont(size=11), text_color="#94a3b8"
         )
         self.universal_status_lbl.pack(anchor="w", padx=16, pady=(2, 10))
@@ -674,104 +677,108 @@ class ModernYouTubeDownloader(ctk.CTk):
             container, fg_color="#111827", corner_radius=12, border_width=1, border_color="#1f2937"
         )
 
-        # Metadata row
+        # ---- Multi-Resource Selector Bar (shown only if >1 video found on webpage) ----
+        self.universal_resource_bar = ctk.CTkFrame(
+            self.universal_result_card, fg_color="#1e1b4b", corner_radius=8
+        )
+        self.universal_resource_lbl = ctk.CTkLabel(
+            self.universal_resource_bar,
+            text="🎞️ Multiple videos found on this page:",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color="#c4b5fd"
+        )
+        self.universal_resource_lbl.pack(side="left", padx=(12, 8), pady=8)
+
+        self.universal_resource_menu = ctk.CTkOptionMenu(
+            self.universal_resource_bar,
+            values=["Video #1"],
+            width=360, height=30,
+            font=ctk.CTkFont(size=11),
+            fg_color="#0f172a", button_color="#4c1d95",
+            command=self._on_universal_resource_selected
+        )
+        self.universal_resource_menu.pack(side="left", fill="x", expand=True, padx=(0, 12), pady=6)
+
+        # ---- Metadata Header Row (Thumbnail + Info) ----
         meta_row = ctk.CTkFrame(self.universal_result_card, fg_color="transparent")
         meta_row.pack(fill="x", padx=16, pady=(14, 6))
 
-        # Site badge + title
+        self.universal_thumb_lbl = ctk.CTkLabel(
+            meta_row, text="🌐", width=200, height=112,
+            fg_color="#030712", corner_radius=8,
+            font=ctk.CTkFont(size=24)
+        )
+        self.universal_thumb_lbl.pack(side="left", padx=(0, 14))
+
         left_meta = ctk.CTkFrame(meta_row, fg_color="transparent")
-        left_meta.pack(side="left", fill="x", expand=True)
+        left_meta.pack(side="left", fill="both", expand=True)
+
+        badge_row = ctk.CTkFrame(left_meta, fg_color="transparent")
+        badge_row.pack(fill="x")
 
         self.universal_site_badge = ctk.CTkLabel(
-            left_meta, text="Site", font=ctk.CTkFont(size=10, weight="bold"),
+            badge_row, text="Site", font=ctk.CTkFont(size=10, weight="bold"),
             text_color="#a78bfa", fg_color="#1e1b4b", corner_radius=6, padx=8, pady=3
         )
-        self.universal_site_badge.pack(anchor="w")
+        self.universal_site_badge.pack(side="left")
+
+        self.universal_browser_btn = ctk.CTkButton(
+            badge_row, text="🌐 Open Source Page", width=130, height=26,
+            font=ctk.CTkFont(size=11), fg_color="#1e293b", hover_color="#334155",
+            command=lambda: webbrowser.open(self.universal_video_data.get('webpage_url', '')) if self.universal_video_data else None
+        )
+        self.universal_browser_btn.pack(side="right")
 
         self.universal_title_lbl = ctk.CTkLabel(
             left_meta, text="Video Title",
-            font=ctk.CTkFont(size=14, weight="bold"),
-            text_color="#f1f5f9", anchor="w", wraplength=600
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color="#f1f5f9", anchor="w", justify="left", wraplength=540
         )
-        self.universal_title_lbl.pack(anchor="w", pady=(4, 0))
+        self.universal_title_lbl.pack(anchor="w", pady=(6, 2))
 
         self.universal_meta_lbl = ctk.CTkLabel(
             left_meta, text="Uploader • Duration • Views",
             font=ctk.CTkFont(size=11), text_color="#94a3b8", anchor="w"
         )
-        self.universal_meta_lbl.pack(anchor="w", pady=(2, 0))
+        self.universal_meta_lbl.pack(anchor="w", pady=(0, 8))
 
-        # Open in browser button
-        self.universal_browser_btn = ctk.CTkButton(
-            meta_row, text="🌐 Open", width=80, height=32,
-            font=ctk.CTkFont(size=11), fg_color="#1e293b", hover_color="#334155",
-            command=lambda: webbrowser.open(self.universal_video_data.get('webpage_url', '')) if self.universal_video_data else None
-        )
-        self.universal_browser_btn.pack(side="right", padx=(8, 0))
+        # ---- Dynamic Quality Picker & Quick Download Bar ----
+        simple_row = ctk.CTkFrame(left_meta, fg_color="#030712", corner_radius=8)
+        simple_row.pack(fill="x", pady=(2, 0))
 
-        # Divider
-        ctk.CTkFrame(self.universal_result_card, fg_color="#1f2937", height=1).pack(fill="x", padx=16, pady=8)
+        ctk.CTkLabel(
+            simple_row, text="Quality:", font=ctk.CTkFont(size=11, weight="bold"), text_color="#cbd5e1"
+        ).pack(side="left", padx=(10, 6), pady=8)
 
-        # ---- Simple Download Section ----
-        simple_lbl = ctk.CTkLabel(
-            self.universal_result_card, text="Quick Download",
-            font=ctk.CTkFont(size=12, weight="bold"), text_color="#e2e8f0"
-        )
-        simple_lbl.pack(anchor="w", padx=16, pady=(4, 8))
-
-        simple_row = ctk.CTkFrame(self.universal_result_card, fg_color="#030712", corner_radius=8)
-        simple_row.pack(fill="x", padx=16, pady=(0, 10))
-
-        # Format picker
-        ctk.CTkLabel(simple_row, text="Format:", font=ctk.CTkFont(size=11), text_color="#cbd5e1").pack(side="left", padx=(12, 6), pady=10)
         self.universal_fmt_menu = ctk.CTkOptionMenu(
             simple_row,
-            values=["🎬 Best Video (MP4)", "🎵 Best Audio (MP3 320k)", "🎵 Best Audio (M4A)", "📦 Best (Original Format)"],
-            width=200, height=32, font=ctk.CTkFont(size=11),
-            fg_color="#1f2937", button_color="#374151"
+            values=["🎬 Best Video (MP4)", "🎵 Audio Only — MP3 (320k)", "🎵 Audio Only — M4A", "📦 Best Available (Original)"],
+            width=280, height=32, font=ctk.CTkFont(size=11),
+            fg_color="#1f2937", button_color="#374151",
+            command=self._on_universal_quick_fmt_changed
         )
-        self.universal_fmt_menu.pack(side="left", padx=(0, 10))
+        self.universal_fmt_menu.pack(side="left", fill="x", expand=True, padx=(0, 8), pady=6)
 
         self.universal_dl_btn = ctk.CTkButton(
-            simple_row, text="⬇ Download", width=130, height=34,
+            simple_row, text="⬇ Download", width=130, height=32,
             font=ctk.CTkFont(size=12, weight="bold"),
             fg_color="#7c3aed", hover_color="#6d28d9",
             command=self.universal_start_download
         )
-        self.universal_dl_btn.pack(side="left", padx=(0, 10))
+        self.universal_dl_btn.pack(side="right", padx=(0, 8), pady=6)
 
-        # ---- Advanced Options Toggle ----
-        adv_toggle_row = ctk.CTkFrame(self.universal_result_card, fg_color="transparent")
-        adv_toggle_row.pack(fill="x", padx=16, pady=(0, 4))
+        # ---- All Qualities & Audio Streams Tabs (always visible for easy choosing) ----
+        self.universal_tab_view = ctk.CTkTabview(self.universal_result_card, fg_color="#0b0f19")
+        self.universal_tab_view.pack(fill="both", expand=True, padx=16, pady=(6, 16))
 
-        self.universal_adv_btn = ctk.CTkButton(
-            adv_toggle_row,
-            text="▶ Advanced Options (resolutions & audio streams)",
-            width=320, height=28,
-            font=ctk.CTkFont(size=11),
-            fg_color="transparent", hover_color="#1e293b",
-            text_color="#64748b", anchor="w",
-            command=self._toggle_universal_advanced
-        )
-        self.universal_adv_btn.pack(anchor="w")
+        self.universal_tab_video = self.universal_tab_view.add("🎬 All Video Qualities")
+        self.universal_tab_audio = self.universal_tab_view.add("🎵 Audio Only (MP3 / M4A)")
 
-        # ---- Advanced Panel (hidden by default) ----
-        self.universal_adv_frame = ctk.CTkFrame(self.universal_result_card, fg_color="#0b1120", corner_radius=8, border_width=1, border_color="#1f2937")
-        # Not packed initially — shown when toggled
+        self.universal_video_formats_frame = ctk.CTkFrame(self.universal_tab_video, fg_color="transparent")
+        self.universal_video_formats_frame.pack(fill="both", expand=True, padx=4, pady=4)
 
-        adv_tabs = ctk.CTkFrame(self.universal_adv_frame, fg_color="transparent")
-        adv_tabs.pack(fill="x", padx=12, pady=(10, 4))
-        ctk.CTkLabel(adv_tabs, text="🎬 Video Resolutions", font=ctk.CTkFont(size=11, weight="bold"), text_color="#a78bfa").pack(anchor="w")
-
-        self.universal_video_formats_frame = ctk.CTkFrame(self.universal_adv_frame, fg_color="transparent")
-        self.universal_video_formats_frame.pack(fill="x", padx=12, pady=(0, 8))
-
-        ctk.CTkFrame(self.universal_adv_frame, fg_color="#1f2937", height=1).pack(fill="x", padx=12, pady=4)
-
-        ctk.CTkLabel(adv_tabs, text="🎵 Audio Streams", font=ctk.CTkFont(size=11, weight="bold"), text_color="#34d399").pack(anchor="w", pady=(8, 0))
-
-        self.universal_audio_formats_frame = ctk.CTkFrame(self.universal_adv_frame, fg_color="transparent")
-        self.universal_audio_formats_frame.pack(fill="x", padx=12, pady=(0, 12))
+        self.universal_audio_formats_frame = ctk.CTkFrame(self.universal_tab_audio, fg_color="transparent")
+        self.universal_audio_formats_frame.pack(fill="both", expand=True, padx=4, pady=4)
 
         return container
 
@@ -791,8 +798,13 @@ class ModernYouTubeDownloader(ctk.CTk):
     def universal_fetch_info(self):
         url = self.universal_url_entry.get().strip()
         if not url:
-            self.universal_status_lbl.configure(text="Please paste a video URL first.", text_color="#f87171")
+            self.universal_status_lbl.configure(text="Please paste a video or website URL first.", text_color="#f87171")
             return
+
+        if not re.match(r'^https?://', url, re.IGNORECASE):
+            url = 'https://' + url
+            self.universal_url_entry.delete(0, "end")
+            self.universal_url_entry.insert(0, url)
 
         # Redirect YouTube to Single Downloader tab
         if "youtube.com/watch" in url or "youtu.be/" in url:
@@ -811,71 +823,174 @@ class ModernYouTubeDownloader(ctk.CTk):
             return
 
         self.universal_fetch_btn.configure(state="disabled", text="Analyzing...")
-        self.universal_status_lbl.configure(text="Connecting and extracting video info...", text_color="#38bdf8")
+        self.universal_status_lbl.configure(text="Scanning page, embedded players & video qualities...", text_color="#38bdf8")
         auth_config = self._get_auth_config()
 
         def worker():
             try:
                 data = ytdlp_service.extract_universal_video_info(url, auth_config)
-                self.after(0, lambda: self._on_universal_fetched(data))
+                self.after(0, lambda: self._on_universal_fetched(data, reset_resources=True))
             except Exception as e:
                 err = str(e)
                 self.after(0, lambda: self._on_universal_error(err))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_universal_fetched(self, data):
+    def _on_universal_fetched(self, data, reset_resources=True):
         self.universal_fetch_btn.configure(state="normal", text="🔍 Analyze")
         self.universal_video_data = data
+        self.universal_dl_btn.configure(state="normal", text="⬇ Download", fg_color="#7c3aed")
 
-        title    = data.get('title', 'Unknown')
-        uploader = data.get('uploader', '')
-        duration = data.get('duration_str', '')
-        views    = data.get('view_count', '')
+        if reset_resources:
+            self.universal_resources = data.get('resources') or []
+            if len(self.universal_resources) > 1:
+                self.universal_resource_map = {}
+                r_labels = []
+                for r in self.universal_resources:
+                    idx = r.get('index', len(r_labels) + 1)
+                    r_title = (r.get('title') or f'Video #{idx}')[:48]
+                    r_dur = r.get('duration_str', '')
+                    r_lbl = f"#{idx}: {r_title}" + (f" ({r_dur})" if r_dur and r_dur != '00:00' else "")
+                    # Ensure unique dropdown labels
+                    while r_lbl in self.universal_resource_map:
+                        r_lbl += " "
+                    self.universal_resource_map[r_lbl] = r
+                    r_labels.append(r_lbl)
+                self.universal_resource_lbl.configure(text=f"🎞️ {len(self.universal_resources)} Video Resources Found:")
+                self.universal_resource_menu.configure(values=r_labels)
+                self.universal_resource_menu.set(r_labels[0])
+                if not self.universal_resource_bar.winfo_ismapped():
+                    self.universal_resource_bar.pack(fill="x", padx=16, pady=(12, 0), before=self.universal_thumb_lbl.master)
+            else:
+                self.universal_resource_bar.pack_forget()
+
+        title     = data.get('title', 'Unknown')
+        uploader  = data.get('uploader', '')
+        duration  = data.get('duration_str', '')
+        views     = data.get('view_count', '')
         extractor = data.get('extractor', 'Unknown Site')
 
         meta_parts = []
         if uploader: meta_parts.append(uploader)
-        if duration: meta_parts.append(f"🕐 {duration}")
+        if duration and duration != '00:00': meta_parts.append(f"🕐 {duration}")
         if views and views != 'N/A': meta_parts.append(f"👁 {views} views")
 
+        v_count = len(data.get('video_formats', []))
+        a_count = len(data.get('audio_formats', []))
         resolved_via = data.get('resolved_via')
+        res_note = f" ({len(self.universal_resources)} videos found)" if len(self.universal_resources) > 1 else ""
         if resolved_via:
-            status_txt = f"✓ Video found via embedded player at {extractor} — {len(data.get('video_formats', []))} resolutions, {len(data.get('audio_formats', []))} audio streams available."
+            status_txt = f"✓ Video stream captured from {extractor}{res_note} — {v_count} quality option(s), {a_count} audio stream(s)."
         else:
-            status_txt = f"✓ Video found on {extractor} — {len(data.get('video_formats', []))} resolutions, {len(data.get('audio_formats', []))} audio streams available."
+            status_txt = f"✓ Video ready from {extractor}{res_note} — {v_count} quality option(s), {a_count} audio stream(s)."
 
-        self.universal_status_lbl.configure(
-            text=status_txt,
-            text_color="#34d399"
-        )
-
+        self.universal_status_lbl.configure(text=status_txt, text_color="#34d399")
         self.universal_site_badge.configure(text=f"  {extractor}  ")
-        self.universal_title_lbl.configure(text=title[:100])
-        self.universal_meta_lbl.configure(text="   •   ".join(meta_parts))
+        self.universal_title_lbl.configure(text=title[:110])
+        self.universal_meta_lbl.configure(text="   •   ".join(meta_parts) if meta_parts else extractor)
 
-        # Show result card
+        # Load thumbnail preview asynchronously
+        self.universal_thumb_lbl.configure(image=None, text="🌐")
+        thumb_url = data.get('thumbnail')
+        if thumb_url:
+            threading.Thread(
+                target=self._load_universal_thumbnail,
+                args=(thumb_url, data.get('http_headers')),
+                daemon=True
+            ).start()
+
+        # Populate Quick Download quality selector + full format rows
+        self._populate_universal_quality_menu(data)
+        self._render_universal_formats(data)
+
         if not self.universal_result_card.winfo_ismapped():
             self.universal_result_card.pack(fill="x", padx=16, pady=(0, 16))
 
-        # Hide advanced panel on new fetch
-        self.universal_adv_visible = False
-        self.universal_adv_frame.pack_forget()
-        self.universal_adv_btn.configure(text="▶ Advanced Options (resolutions & audio streams)")
+    def _on_universal_resource_selected(self, selected_label):
+        res_item = self.universal_resource_map.get(selected_label)
+        if not res_item:
+            return
+        cached = res_item.get('data')
+        if cached:
+            self._on_universal_fetched(cached, reset_resources=False)
+            return
 
-        # Populate advanced format panels
-        self._render_universal_formats(data)
+        # Lazy extract resource details if it was a multi-video URL entry
+        target_url = res_item.get('url')
+        if not target_url:
+            return
+        self.universal_status_lbl.configure(text=f"Loading qualities for {selected_label}...", text_color="#38bdf8")
+        auth_config = self._get_auth_config()
+
+        def worker():
+            try:
+                loaded = ytdlp_service.extract_universal_video_info(target_url, auth_config)
+                res_item['data'] = loaded
+                self.after(0, lambda: self._on_universal_fetched(loaded, reset_resources=False))
+            except Exception as e:
+                err = str(e)
+                self.after(0, lambda: self._on_universal_error(err))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _load_universal_thumbnail(self, thumb_url, http_headers=None):
+        try:
+            hdrs = dict(http_headers) if http_headers else {'User-Agent': 'Mozilla/5.0'}
+            req = urllib.request.Request(thumb_url, headers=hdrs)
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                img_bytes = resp.read()
+            pil_img = Image.open(io.BytesIO(img_bytes))
+            pil_img.thumbnail((200, 112))
+            ctk_img = ctk.CTkImage(light_image=pil_img, dark_image=pil_img, size=pil_img.size)
+            self.after(0, lambda img=ctk_img: self.universal_thumb_lbl.configure(image=img, text=""))
+        except Exception:
+            pass
+
+    def _populate_universal_quality_menu(self, data):
+        self.universal_quick_map = {}
+        options = []
+
+        for fmt in data.get('video_formats', []):
+            size_part = f" • ~{fmt['size_str']}" if fmt.get('size_str') and fmt['size_str'] != 'Unknown' else ""
+            codec_part = f" • {fmt['codec']}" if fmt.get('codec') and fmt['codec'] != 'MP4/Auto' else ""
+            disp = f"🎬 {fmt['label']}{size_part}{codec_part}"
+            while disp in self.universal_quick_map:
+                disp += " "
+            self.universal_quick_map[disp] = (
+                fmt['format_id'], 'video', 'mp4', fmt['label'], fmt.get('direct_url', '')
+            )
+            options.append(disp)
+
+        if not options:
+            disp_best = "🎬 Best Available Video (MP4)"
+            self.universal_quick_map[disp_best] = ('bestvideo+bestaudio/best', 'video', 'mp4', 'Best Video MP4', '')
+            options.append(disp_best)
+
+        # Standard universal audio & original container options
+        presets = [
+            ("🎵 Audio Only — MP3 (320k)", ('bestaudio/best', 'audio', 'mp3', 'Best Audio MP3', '')),
+            ("🎵 Audio Only — M4A (AAC)", ('bestaudio/best', 'audio', 'm4a', 'Best Audio M4A', '')),
+            ("📦 Best Available (Original Container)", ('bestvideo+bestaudio/best', 'original', 'mp4', 'Best Original', '')),
+        ]
+        for disp, spec in presets:
+            self.universal_quick_map[disp] = spec
+            options.append(disp)
+
+        self.universal_fmt_menu.configure(values=options)
+        self.universal_fmt_menu.set(options[0])
+
+    def _on_universal_quick_fmt_changed(self, choice):
+        self.universal_dl_btn.configure(state="normal", text="⬇ Download", fg_color="#7c3aed")
 
     def _on_universal_error(self, err):
         self.universal_fetch_btn.configure(state="normal", text="🔍 Analyze")
-        short_err = err[:120] if len(err) > 120 else err
+        short_err = err[:140] if len(err) > 140 else err
         self.universal_status_lbl.configure(
             text=f"Failed to analyze: {short_err}",
             text_color="#f87171"
         )
 
     def _render_universal_formats(self, data):
-        # Clear previous format rows
         for w in self.universal_video_formats_frame.winfo_children():
             w.destroy()
         for w in self.universal_audio_formats_frame.winfo_children():
@@ -887,125 +1002,151 @@ class ModernYouTubeDownloader(ctk.CTk):
         if not video_fmts:
             ctk.CTkLabel(
                 self.universal_video_formats_frame,
-                text="No separate video streams found (video may be audio-only or merged).",
+                text="No separate video resolutions reported (use Quick Download above for Best Available).",
                 font=ctk.CTkFont(size=11), text_color="#64748b"
-            ).pack(anchor="w", pady=4)
+            ).pack(anchor="w", pady=10)
         else:
-            for fmt in video_fmts:
-                row = ctk.CTkFrame(self.universal_video_formats_frame, fg_color="#0f172a", corner_radius=6, border_width=1, border_color="#1f2937")
+            for idx, fmt in enumerate(video_fmts):
+                row = ctk.CTkFrame(self.universal_video_formats_frame, fg_color="#030712", corner_radius=8, height=48)
                 row.pack(fill="x", pady=3)
+                row.pack_propagate(False)
+
+                h = fmt.get('height', 0)
+                badge_bg = "#451a03" if h >= 2160 else ("#312e81" if h >= 1440 else ("#1e3a8a" if h >= 1080 else ("#064e3b" if h >= 720 else "#1e293b")))
+                badge_txt = "#fbbf24" if h >= 2160 else ("#a5b4fc" if h >= 1440 else ("#93c5fd" if h >= 1080 else ("#6ee7b7" if h >= 720 else "#cbd5e1")))
+                badge_text = f" {h}p " if h >= 90 else " AUTO "
 
                 ctk.CTkLabel(
-                    row, text=fmt['label'],
+                    row, text=badge_text,
                     font=ctk.CTkFont(size=12, weight="bold"),
-                    text_color="#f1f5f9", width=160, anchor="w"
-                ).pack(side="left", padx=(12, 8), pady=8)
+                    fg_color=badge_bg, text_color=badge_txt,
+                    corner_radius=6, width=66
+                ).pack(side="left", padx=(10, 8), pady=8)
 
+                fps = fmt.get('fps', 0)
+                if fps >= 50:
+                    ctk.CTkLabel(
+                        row, text=f" {fps} FPS ",
+                        font=ctk.CTkFont(size=11, weight="bold"),
+                        fg_color="#064e3b", text_color="#34d399", corner_radius=4
+                    ).pack(side="left", padx=(0, 8))
+
+                audio_badge = "🔊 Audio Included" if fmt.get('has_audio') else "🔊 Audio Merged"
+                codec_str = fmt.get('codec') or 'Auto'
+                size_str = fmt.get('size_str') or 'Unknown'
+                info_txt = f"{fmt['label']}   •   Codec: {codec_str}   •   Size: {size_str}   •   {audio_badge}"
                 ctk.CTkLabel(
-                    row, text=f"~{fmt['size_str']}",
-                    font=ctk.CTkFont(size=11), text_color="#94a3b8", width=100
-                ).pack(side="left", padx=4)
+                    row, text=info_txt,
+                    font=ctk.CTkFont(size=11), text_color="#e2e8f0"
+                ).pack(side="left")
 
-                ctk.CTkLabel(
-                    row, text=fmt['codec'][:20] if fmt['codec'] else '',
-                    font=ctk.CTkFont(size=10), text_color="#475569"
-                ).pack(side="left", padx=4)
-
-                def make_vid_dl(f=fmt):
-                    return lambda: self._universal_download_specific(f['format_id'], 'video', 'mp4', f['label'])
-
-                ctk.CTkButton(
-                    row, text="⬇ MP4", width=75, height=28,
+                dl_btn = ctk.CTkButton(
+                    row, text="⬇ Download MP4", width=130, height=30,
                     font=ctk.CTkFont(size=11, weight="bold"),
-                    fg_color="#1f2937", hover_color="#7c3aed",
-                    command=make_vid_dl()
-                ).pack(side="right", padx=(4, 10), pady=6)
+                    fg_color="#1f2937", hover_color="#7c3aed"
+                )
+                dl_btn.pack(side="right", padx=10, pady=8)
 
-        if not audio_fmts:
+                def make_vid_dl(f=fmt, b=dl_btn, row_i=idx):
+                    return lambda: self._universal_download_specific(
+                        f['format_id'], 'video', 'mp4', f['label'],
+                        btn=b, direct_url=f.get('direct_url', ''), row_idx=row_i
+                    )
+                dl_btn.configure(command=make_vid_dl())
+
+        # Always show MP3/M4A universal extraction + detected raw audio streams
+        presets = [
+            ("MP3 Audio (High Quality 320kbps)", "mp3", "bestaudio/best", "Extracted using FFmpeg (compatible with all devices)"),
+            ("M4A Audio (AAC High Quality)", "m4a", "bestaudio/best", "Crisp AAC audio stream")
+        ]
+        for title, ext, fid, note in presets:
+            row = ctk.CTkFrame(self.universal_audio_formats_frame, fg_color="#030712", corner_radius=8, height=50)
+            row.pack(fill="x", pady=3)
+            row.pack_propagate(False)
+
             ctk.CTkLabel(
-                self.universal_audio_formats_frame,
-                text="No separate audio streams found.",
-                font=ctk.CTkFont(size=11), text_color="#64748b"
-            ).pack(anchor="w", pady=4)
-        else:
-            for fmt in audio_fmts:
-                row = ctk.CTkFrame(self.universal_audio_formats_frame, fg_color="#0f172a", corner_radius=6, border_width=1, border_color="#1f2937")
-                row.pack(fill="x", pady=3)
+                row, text=f" 🎵 {ext.upper()} ",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color="#064e3b", text_color="#34d399", corner_radius=6, width=70
+            ).pack(side="left", padx=(10, 8), pady=8)
 
-                ext_upper = (fmt.get('ext') or 'audio').upper()
-                ctk.CTkLabel(
-                    row, text=ext_upper,
-                    font=ctk.CTkFont(size=12, weight="bold"),
-                    text_color="#34d399", width=60, anchor="w"
-                ).pack(side="left", padx=(12, 8), pady=8)
+            ctk.CTkLabel(
+                row, text=f"{title}   •   {note}",
+                font=ctk.CTkFont(size=11), text_color="#e2e8f0"
+            ).pack(side="left")
 
-                abr = fmt.get('abr', 0)
-                abr_str = f"{int(abr)}kbps" if abr else ""
-                ctk.CTkLabel(
-                    row, text=f"{abr_str}   ~{fmt.get('size', 'Unknown')}",
-                    font=ctk.CTkFont(size=11), text_color="#94a3b8"
-                ).pack(side="left", padx=4)
+            a_btn = ctk.CTkButton(
+                row, text=f"⬇ Download .{ext.upper()}", width=135, height=30,
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color="#1f2937", hover_color="#059669"
+            )
+            a_btn.pack(side="right", padx=10, pady=8)
 
-                # MP3 extract button
-                def make_mp3(f=fmt):
-                    return lambda: self._universal_download_specific(f['format_id'], 'audio', 'mp3', 'MP3 320k')
-                ctk.CTkButton(
-                    row, text="🎵 MP3", width=70, height=28,
-                    font=ctk.CTkFont(size=11, weight="bold"),
-                    fg_color="#1f2937", hover_color="#059669",
-                    command=make_mp3()
-                ).pack(side="right", padx=(4, 4), pady=6)
+            def make_preset_a(f=fid, e=ext, t=title, b=a_btn):
+                return lambda: self._universal_download_specific(f, 'audio', e, t, btn=b)
+            a_btn.configure(command=make_preset_a())
 
-                # Original format button
-                def make_orig(f=fmt):
-                    return lambda: self._universal_download_specific(f['format_id'], 'audio', f.get('ext', 'mp3'), f.get('ext', 'audio').upper())
-                ctk.CTkButton(
-                    row, text=f"⬇ {ext_upper}", width=70, height=28,
-                    font=ctk.CTkFont(size=11, weight="bold"),
-                    fg_color="#1f2937", hover_color="#334155",
-                    command=make_orig()
-                ).pack(side="right", padx=(4, 4), pady=6)
+        for idx, fmt in enumerate(audio_fmts):
+            row = ctk.CTkFrame(self.universal_audio_formats_frame, fg_color="#0f172a", corner_radius=8, height=46)
+            row.pack(fill="x", pady=3)
+            row.pack_propagate(False)
 
-    def _toggle_universal_advanced(self):
-        self.universal_adv_visible = not self.universal_adv_visible
-        if self.universal_adv_visible:
-            self.universal_adv_frame.pack(fill="x", padx=16, pady=(4, 14))
-            self.universal_adv_btn.configure(text="▼ Advanced Options (resolutions & audio streams)")
-        else:
-            self.universal_adv_frame.pack_forget()
-            self.universal_adv_btn.configure(text="▶ Advanced Options (resolutions & audio streams)")
+            ext_upper = (fmt.get('ext') or 'audio').upper()
+            ctk.CTkLabel(
+                row, text=f" {ext_upper} ",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color="#1e293b", text_color="#34d399", corner_radius=6, width=70
+            ).pack(side="left", padx=(10, 8), pady=8)
+
+            abr = fmt.get('abr', 0)
+            abr_str = f"{int(abr)} kbps" if abr else "Auto bitrate"
+            ctk.CTkLabel(
+                row, text=f"Stream ({abr_str})   •   Codec: {fmt.get('codec', '')}   •   Size: {fmt.get('size', 'Unknown')}",
+                font=ctk.CTkFont(size=11), text_color="#94a3b8"
+            ).pack(side="left")
+
+            orig_btn = ctk.CTkButton(
+                row, text=f"⬇ .{ext_upper}", width=100, height=28,
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color="#1f2937", hover_color="#059669"
+            )
+            orig_btn.pack(side="right", padx=10, pady=8)
+
+            def make_orig(f=fmt, b=orig_btn, row_i=idx):
+                return lambda: self._universal_download_specific(
+                    f['format_id'], 'audio', f.get('ext', 'mp3'), f"{ext_upper} {abr_str}",
+                    btn=b, direct_url=f.get('direct_url', ''), row_idx=row_i
+                )
+            orig_btn.configure(command=make_orig())
 
     def universal_start_download(self):
         if not self.universal_video_data:
             return
-        url = self.universal_video_data.get('download_url') or self.universal_video_data.get('webpage_url') or self.universal_url_entry.get().strip()
         fmt_choice = self.universal_fmt_menu.get()
-
-        if "MP3" in fmt_choice:
-            dl_type, format_id, ext, lbl = 'audio', 'bestaudio/best', 'mp3', 'Best Audio MP3'
-        elif "M4A" in fmt_choice:
-            dl_type, format_id, ext, lbl = 'audio', 'bestaudio/best', 'm4a', 'Best Audio M4A'
-        elif "Original" in fmt_choice:
-            dl_type, format_id, ext, lbl = 'video', 'best', 'mp4', 'Best Original'
+        spec = self.universal_quick_map.get(fmt_choice)
+        if spec:
+            format_id, dl_type, ext, lbl, direct_url = spec
         else:
-            dl_type, format_id, ext, lbl = 'video', 'bestvideo+bestaudio/best', 'mp4', 'Best Video MP4'
+            dl_type, format_id, ext, lbl, direct_url = 'video', 'bestvideo+bestaudio/best', 'mp4', 'Best Video MP4', ''
 
-        self._universal_download_specific(format_id, dl_type, ext, lbl)
+        self._universal_download_specific(format_id, dl_type, ext, lbl, btn=self.universal_dl_btn, direct_url=direct_url)
 
-    def _universal_download_specific(self, format_id, dl_type, ext, label):
+    def _universal_download_specific(self, format_id, dl_type, ext, label, btn=None, direct_url='', row_idx=0):
         if not self.universal_video_data:
             return
-        url = self.universal_video_data.get('download_url') or self.universal_video_data.get('webpage_url') or self.universal_url_entry.get().strip()
+        url = direct_url or self.universal_video_data.get('download_url') or self.universal_video_data.get('webpage_url') or self.universal_url_entry.get().strip()
         title = self.universal_video_data.get('title', 'Video')
+        http_headers = self.universal_video_data.get('http_headers')
         self.start_download(
             url=url,
             dl_type=dl_type,
             format_id=format_id,
             ext=ext,
             quality_label=label,
-            format_key=f"univ_{format_id}_{ext}",
-            btn=self.universal_dl_btn,
-            custom_title=title
+            format_key=f"univ_{row_idx}_{format_id}_{ext}",
+            btn=btn or self.universal_dl_btn,
+            custom_title=title,
+            http_headers=http_headers
         )
 
     # ==========================================
@@ -1888,7 +2029,7 @@ class ModernYouTubeDownloader(ctk.CTk):
     # ==========================================
     # LOGIC: MULTI-DOWNLOAD MANAGER & PROGRESS
     # ==========================================
-    def start_download(self, url, dl_type, format_id, ext, quality_label, format_key, btn=None, custom_title=None):
+    def start_download(self, url, dl_type, format_id, ext, quality_label, format_key, btn=None, custom_title=None, http_headers=None):
         if btn:
             btn.configure(text="Downloading...", state="disabled", fg_color="#78350f")
 
@@ -1904,7 +2045,8 @@ class ModernYouTubeDownloader(ctk.CTk):
             auth_config=auth_config,
             quality_label=quality_label,
             destination_dir=self.download_destination,
-            title=title
+            title=title,
+            http_headers=http_headers
         )
 
         self._create_task_dock_card(task_id, title, quality_label, format_key, btn)

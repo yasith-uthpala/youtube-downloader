@@ -374,7 +374,8 @@ def resume_task(task_id: str) -> bool:
             task.get('audio_ext', 'mp3'),
             task.get('auth_config'),
             task.get('destination_dir'),
-            task.get('quality_label', '')
+            task.get('quality_label', ''),
+            task.get('http_headers')
         ),
         daemon=True
     )
@@ -413,7 +414,8 @@ def restart_task(task_id: str) -> bool:
             task.get('audio_ext', 'mp3'),
             task.get('auth_config'),
             task.get('destination_dir'),
-            task.get('quality_label', '')
+            task.get('quality_label', ''),
+            task.get('http_headers')
         ),
         daemon=True
     )
@@ -428,7 +430,8 @@ def _download_worker(
     audio_ext: str,
     auth_config: Optional[Dict[str, Any]],
     destination_dir: Optional[str] = None,
-    quality_label: str = ""
+    quality_label: str = "",
+    http_headers: Optional[Dict[str, str]] = None
 ):
     with tasks_lock:
         tasks[task_id]['status'] = 'downloading'
@@ -475,6 +478,10 @@ def _download_worker(
     ydl_opts = get_base_ydl_opts(auth_config)
     ydl_opts['progress_hooks'] = [progress_hook]
     ydl_opts['quiet'] = False
+    if http_headers:
+        ydl_opts['http_headers'] = dict(http_headers)
+        if 'Referer' in http_headers:
+            ydl_opts['referer'] = http_headers['Referer']
     
     # Robust retry and resume options (handles HTTP 503, connection drops, and reconnects)
     ydl_opts['retries'] = 25
@@ -505,7 +512,7 @@ def _download_worker(
     if download_type == 'video':
         if not format_id or format_id == 'best':
             ydl_opts['format'] = 'bestvideo+bestaudio/best'
-        elif '+' in format_id or 'bestvideo' in format_id:
+        elif '+' in format_id or '/' in format_id or 'bestvideo' in format_id:
             ydl_opts['format'] = format_id
         else:
             ydl_opts['format'] = f"{format_id}+bestaudio/best"
@@ -514,6 +521,8 @@ def _download_worker(
             'key': 'FFmpegVideoConvertor',
             'preferedformat': 'mp4',
         }]
+    elif download_type == 'original':
+        ydl_opts['format'] = format_id if format_id else 'bestvideo+bestaudio/best'
     elif download_type == 'audio':
         ydl_opts['format'] = format_id if (format_id and format_id != 'best') else 'bestaudio/best'
         if audio_ext == 'mp3':
@@ -545,6 +554,7 @@ def _download_worker(
         # Locate completed file
         target_file = ydl.prepare_filename(info) if info else None
         base_no_ext = os.path.splitext(target_file)[0] if target_file else None
+        info_id = info.get('id', '') if isinstance(info, dict) else ''
         
         possible_files = []
         if target_file:
@@ -554,6 +564,9 @@ def _download_worker(
                 base_no_ext + f'.{audio_ext}',
                 base_no_ext + '.mkv',
                 base_no_ext + '.webm',
+                base_no_ext + '.mov',
+                base_no_ext + '.m4v',
+                base_no_ext + '.ts',
             ])
             
         matched_file = None
@@ -561,6 +574,12 @@ def _download_worker(
             if os.path.exists(pf) and not pf.endswith(('.part', '.ytdl', '.temp')):
                 matched_file = pf
                 break
+
+        if not matched_file and info_id:
+            for filename in os.listdir(save_folder):
+                if info_id in filename and tag in filename and not filename.endswith(('.part', '.ytdl', '.temp')):
+                    matched_file = os.path.join(save_folder, filename)
+                    break
 
         if not matched_file:
             # Fallback search by tag in save_folder
@@ -625,7 +644,8 @@ def start_download_task(
     auth_config: Optional[Dict[str, Any]] = None,
     quality_label: str = "",
     destination_dir: Optional[str] = None,
-    title: Optional[str] = None
+    title: Optional[str] = None,
+    http_headers: Optional[Dict[str, str]] = None
 ) -> str:
     """Spawns an asynchronous download task and returns its task_id."""
     task_id = str(uuid.uuid4())[:8]
@@ -640,6 +660,7 @@ def start_download_task(
             'auth_config': auth_config,
             'quality_label': quality_label,
             'destination_dir': destination_dir,
+            'http_headers': http_headers,
             'status': 'queued',
             'progress': 0.0,
             'speed': '0 KB/s',
@@ -657,7 +678,7 @@ def start_download_task(
 
     t = threading.Thread(
         target=_download_worker,
-        args=(task_id, url, download_type, format_id, audio_ext, auth_config, destination_dir, quality_label),
+        args=(task_id, url, download_type, format_id, audio_ext, auth_config, destination_dir, quality_label, http_headers),
         daemon=True
     )
     t.start()
@@ -893,240 +914,499 @@ def start_direct_download_task(
     return task_id
 
 # ====================================================
-# UNIVERSAL VIDEO DOWNLOADER (any yt-dlp supported site)
+# UNIVERSAL VIDEO DOWNLOADER (any site + quality picker)
 # ====================================================
 
-def _scrape_fallback_url(page_url: str) -> Optional[str]:
-    """
-    Fallback for unsupported sites: fetches the page HTML and tries to find
-    an embedded iframe video player or direct m3u8/mp4 URL.
-    Returns the best URL to try with yt-dlp, or None.
-    """
-    import urllib.request
+_DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+
+def _normalize_web_url(url: str) -> str:
+    url = (url or '').strip()
+    if url and not re.match(r'^https?://', url, re.IGNORECASE):
+        url = 'https://' + url
+    return url
+
+def _unescape_media_url(raw_url: str, base_url: str) -> str:
+    import html as html_lib
     import urllib.parse
+    u = html_lib.unescape(raw_url.strip())
+    u = u.replace('\\/', '/').replace('\\u002F', '/').replace('\\u0026', '&')
+    if u.startswith('//'):
+        scheme = urllib.parse.urlparse(base_url).scheme or 'https'
+        u = f"{scheme}:{u}"
+    elif not re.match(r'^https?://', u, re.IGNORECASE):
+        u = urllib.parse.urljoin(base_url, u)
+    return u
 
+def _infer_quality_from_url(media_url: str, hint_label: str = '') -> tuple:
+    """Infers (height, label) from a URL or quality hint text."""
+    text = f"{hint_label} {media_url}".lower()
+    if any(k in text for k in ('2160', '4k', 'uhd')):
+        return 2160, '4K Ultra HD'
+    if any(k in text for k in ('1440', '2k', 'qhd')):
+        return 1440, '2K Quad HD'
+    if any(k in text for k in ('1080', 'fhd', 'fullhd')):
+        return 1080, '1080p Full HD'
+    if any(k in text for k in ('720',)):
+        return 720, '720p HD'
+    if any(k in text for k in ('540',)):
+        return 540, '540p'
+    if any(k in text for k in ('480',)):
+        return 480, '480p SD'
+    if any(k in text for k in ('360',)):
+        return 360, '360p'
+    if any(k in text for k in ('240',)):
+        return 240, '240p'
+    if re.search(r'(?:^|[^a-z])hd(?:[^a-z]|$)', text):
+        return 720, 'HD Quality'
+    if re.search(r'(?:^|[^a-z])sd(?:[^a-z]|$)', text):
+        return 480, 'SD Quality'
+    if 'high' in text or 'hq' in text:
+        return 720, 'High Quality'
+    if 'low' in text or 'lq' in text or 'mobile' in text:
+        return 360, 'Low Quality'
+    return 0, (hint_label.strip() if hint_label.strip() else 'Standard Quality')
+
+def _extract_page_meta(html_text: str, page_url: str) -> Dict[str, Any]:
+    import html as html_lib
+    import urllib.parse
+    meta: Dict[str, Any] = {'title': '', 'thumbnail': None, 'uploader': ''}
+
+    # Title candidates
+    for pat in (
+        r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:title["\']',
+        r'<meta[^>]+name=["\']twitter:title["\'][^>]+content=["\']([^"\']+)["\']',
+        r'<title[^>]*>([^<]+)</title>',
+    ):
+        m = re.search(pat, html_text, re.IGNORECASE)
+        if m and m.group(1).strip():
+            meta['title'] = html_lib.unescape(m.group(1).strip())
+            break
+
+    # Thumbnail candidates
+    for pat in (
+        r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+        r'<meta[^>]+name=["\']twitter:image["\'][^>]+content=["\']([^"\']+)["\']',
+        r'<video[^>]+poster=["\']([^"\']+)["\']',
+    ):
+        m = re.search(pat, html_text, re.IGNORECASE)
+        if m and m.group(1).strip():
+            meta['thumbnail'] = _unescape_media_url(m.group(1), page_url)
+            break
+
+    # Site / uploader
+    for pat in (
+        r'<meta[^>]+property=["\']og:site_name["\'][^>]+content=["\']([^"\']+)["\']',
+        r'<meta[^>]+name=["\']author["\'][^>]+content=["\']([^"\']+)["\']',
+    ):
+        m = re.search(pat, html_text, re.IGNORECASE)
+        if m and m.group(1).strip():
+            meta['uploader'] = html_lib.unescape(m.group(1).strip())
+            break
+
+    if not meta['uploader']:
+        meta['uploader'] = urllib.parse.urlparse(page_url).netloc.replace('www.', '')
+    return meta
+
+def _fetch_html_page(url: str, referer: Optional[str] = None, timeout: int = 12) -> tuple:
+    import urllib.request
     headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0',
+        'User-Agent': _DEFAULT_UA,
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
     }
+    if referer:
+        headers['Referer'] = referer
+    req = urllib.request.Request(url, headers=headers)
+    resp = urllib.request.urlopen(req, timeout=timeout)
+    ctype = (resp.headers.get('Content-Type') or '').lower()
+    if any(b in ctype for b in ('video/', 'audio/', 'application/octet-stream')):
+        return '', resp.url, ctype
+    html_text = resp.read(2 * 1024 * 1024).decode('utf-8', errors='ignore')
+    return html_text, resp.url, ctype
+
+def _head_media_size(media_url: str, referer: Optional[str] = None) -> int:
+    import urllib.request
+    headers = {'User-Agent': _DEFAULT_UA}
+    if referer:
+        headers['Referer'] = referer
     try:
-        req = urllib.request.Request(page_url, headers=headers)
-        resp = urllib.request.urlopen(req, timeout=12)
-        html = resp.read().decode('utf-8', errors='ignore')
-        final_url = resp.url  # in case of redirect
-        base_domain = urllib.parse.urlparse(final_url).scheme + '://' + urllib.parse.urlparse(final_url).netloc
+        req = urllib.request.Request(media_url, method='HEAD', headers=headers)
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            cl = resp.headers.get('Content-Length')
+            if cl and cl.isdigit():
+                return int(cl)
     except Exception:
-        return None
+        pass
+    return 0
 
-    # 1. Direct m3u8 streams (highest priority — yt-dlp handles HLS natively)
-    m3u8s = re.findall(r'["\']([^"\']+\.m3u8[^"\']*)["\']', html, re.IGNORECASE)
-    if m3u8s:
-        best = m3u8s[0]
-        if best.startswith('//'):
-            best = 'https:' + best
-        elif best.startswith('/'):
-            best = base_domain + best
-        return best
+def _extract_candidates_from_html(html_text: str, page_url: str) -> Dict[str, Any]:
+    """Extracts HLS, DASH, HTML5 <video>/<source>, JS quality sources, meta tags, and iframes."""
+    normalized_html = html_text.replace('\\/', '/').replace('\\u002F', '/').replace('\\u0026', '&')
 
-    # 2. Direct mp4/webm/ogg video URLs
-    direct_media = re.findall(r'["\']([^"\']+\.(?:mp4|webm|ogg)[^"\']*)["\']', html, re.IGNORECASE)
-    for dm in direct_media:
-        if dm.startswith('http') and not dm.endswith('.js') and not dm.endswith('.css'):
-            return dm
+    # 1. HLS & DASH streams
+    m3u8s = []
+    for raw in re.findall(r'["\']([^"\'<>\s]+\.m3u8[^"\'<>\s]*)["\']', normalized_html, re.IGNORECASE):
+        u = _unescape_media_url(raw, page_url)
+        if u.startswith('http') and u not in m3u8s:
+            m3u8s.append(u)
 
-    # 3. Embedded iframes — recurse one level deep
-    iframes = re.findall(r'<iframe[^>]+src=["\']([^"\']+)["\']', html, re.IGNORECASE)
-    for iframe_src in iframes:
-        # Skip ad/tracker iframes
-        skip = ['doubleclick', 'googlesyndication', 'advertising', 'analytics',
-                'facebook.com/plugins', 'twitter.com/widgets', 'disqus']
-        if any(s in iframe_src.lower() for s in skip):
+    mpds = []
+    for raw in re.findall(r'["\']([^"\'<>\s]+\.mpd[^"\'<>\s]*)["\']', normalized_html, re.IGNORECASE):
+        u = _unescape_media_url(raw, page_url)
+        if u.startswith('http') and u not in mpds:
+            mpds.append(u)
+
+    # 2. Structured <source> tags (capture quality labels/res attributes)
+    labeled_direct: List[Dict[str, Any]] = []
+    seen_direct = set()
+
+    for tag in re.findall(r'<source\b[^>]*>', html_text, re.IGNORECASE):
+        src_m = re.search(r'(?:src|data-src)=["\']([^"\']+)["\']', tag, re.IGNORECASE)
+        if not src_m:
             continue
-        if iframe_src.startswith('//'):
-            iframe_src = 'https:' + iframe_src
-        elif iframe_src.startswith('/'):
-            iframe_src = base_domain + iframe_src
-        # Try yt-dlp on the iframe URL first
-        try:
-            with yt_dlp.YoutubeDL({'quiet': True, 'no_warnings': True}) as ydl:
-                ydl.extract_info(iframe_src, download=False)
-            return iframe_src  # yt-dlp can handle this iframe
-        except Exception:
-            pass
-        # Scrape the iframe page for m3u8
-        try:
-            req2 = urllib.request.Request(iframe_src, headers={**headers, 'Referer': page_url})
-            resp2 = urllib.request.urlopen(req2, timeout=10)
-            html2 = resp2.read().decode('utf-8', errors='ignore')
-            m3u8s2 = re.findall(r'["\']([^"\']+\.m3u8[^"\']*)["\']', html2, re.IGNORECASE)
-            if m3u8s2:
-                m = m3u8s2[0]
-                if m.startswith('//'):
-                    m = 'https:' + m
-                return m
-            direct2 = re.findall(r'["\']([^"\']+\.(?:mp4|webm)[^"\']*)["\']', html2, re.IGNORECASE)
-            for dm2 in direct2:
-                if dm2.startswith('http'):
-                    return dm2
-        except Exception:
-            pass
+        u = _unescape_media_url(src_m.group(1), page_url)
+        if not u.startswith('http') or u in seen_direct:
+            continue
+        if any(bad in u.lower() for bad in ('.js', '.css', '.png', '.jpg', '.gif', '.svg', 'blank.')):
+            continue
+        lbl_m = re.search(r'(?:label|title|data-quality|data-res|size|res)=["\']?([^"\'\s>]+)', tag, re.IGNORECASE)
+        hint = lbl_m.group(1) if lbl_m else ''
+        seen_direct.add(u)
+        labeled_direct.append({'url': u, 'hint': hint})
 
-    return None
+    # <video src="..."> or data-src
+    for tag in re.findall(r'<video\b[^>]*>', html_text, re.IGNORECASE):
+        for attr in ('src', 'data-src', 'data-hls', 'data-mp4'):
+            m = re.search(rf'\b{attr}=["\']([^"\']+)["\']', tag, re.IGNORECASE)
+            if m:
+                u = _unescape_media_url(m.group(1), page_url)
+                if u.startswith('http') and not u.startswith('blob:') and u not in seen_direct:
+                    if '.m3u8' in u.lower():
+                        if u not in m3u8s:
+                            m3u8s.append(u)
+                    elif '.mpd' in u.lower():
+                        if u not in mpds:
+                            mpds.append(u)
+                    else:
+                        seen_direct.add(u)
+                        labeled_direct.append({'url': u, 'hint': ''})
+
+    # 3. JS player objects: {"file"/"src"/"url": "...mp4|webm...", "label"/"res"/"size"/"quality": "..."}
+    js_obj_pat = re.compile(
+        r'\{[^{}]{0,250}?(?:file|src|url)["\']?\s*:\s*["\']([^"\']+\.(?:mp4|webm|mov|m4v|m3u8|mpd)[^"\']*)["\'][^{}]{0,250}?\}',
+        re.IGNORECASE | re.DOTALL
+    )
+    for m in js_obj_pat.finditer(normalized_html):
+        block = m.group(0)
+        u = _unescape_media_url(m.group(1), page_url)
+        if not u.startswith('http'):
+            continue
+        if '.m3u8' in u.lower():
+            if u not in m3u8s:
+                m3u8s.append(u)
+            continue
+        if '.mpd' in u.lower():
+            if u not in mpds:
+                mpds.append(u)
+            continue
+        if u not in seen_direct:
+            hm = re.search(r'(?:label|res|size|quality)["\']?\s*:\s*["\']?([^"\',}\s]+)', block, re.IGNORECASE)
+            hint = hm.group(1) if hm else ''
+            seen_direct.add(u)
+            labeled_direct.append({'url': u, 'hint': hint})
+
+    # 4. OpenGraph / Twitter / JSON-LD meta video URLs
+    meta_pats = (
+        r'<meta[^>]+(?:property|name)=["\'](?:og:video(?::url|:secure_url)?|twitter:player:stream)["\'][^>]+content=["\']([^"\']+)["\']',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\'](?:og:video(?::url|:secure_url)?|twitter:player:stream)["\']',
+        r'"(?:contentUrl|embedUrl)"\s*:\s*"([^"]+)"',
+    )
+    meta_embeds = []
+    for pat in meta_pats:
+        for raw in re.findall(pat, normalized_html, re.IGNORECASE):
+            u = _unescape_media_url(raw, page_url)
+            if not u.startswith('http'):
+                continue
+            low = u.lower()
+            if '.m3u8' in low:
+                if u not in m3u8s:
+                    m3u8s.append(u)
+            elif '.mpd' in low:
+                if u not in mpds:
+                    mpds.append(u)
+            elif any(ext in low for ext in ('.mp4', '.webm', '.mov', '.m4v')):
+                if u not in seen_direct:
+                    seen_direct.add(u)
+                    labeled_direct.append({'url': u, 'hint': ''})
+            elif u not in meta_embeds:
+                meta_embeds.append(u)
+
+    # 5. Any remaining direct mp4/webm/mov/m4v URLs in scripts/HTML
+    for raw in re.findall(r'["\']([^"\'<>\s]+\.(?:mp4|webm|mov|m4v)(?:\?[^"\'<>\s]*)?)["\']', normalized_html, re.IGNORECASE):
+        u = _unescape_media_url(raw, page_url)
+        low = u.lower()
+        if u.startswith('http') and u not in seen_direct:
+            if not any(bad in low for bad in ('.js', '.css', 'blank.mp4', 'pixel.mp4', '/ads/', 'adserver')):
+                seen_direct.add(u)
+                labeled_direct.append({'url': u, 'hint': ''})
+
+    # 6. Embedded iframes (src, data-src, data-lazy-src)
+    skip_iframes = (
+        'doubleclick', 'googlesyndication', 'advertising', 'analytics',
+        'facebook.com/plugins', 'twitter.com/widgets', 'platform.twitter',
+        'disqus', 'recaptcha', 'hcaptcha', 'cloudflare', 'googletagmanager'
+    )
+    iframes = list(meta_embeds)
+    for tag in re.findall(r'<iframe\b[^>]*>', html_text, re.IGNORECASE):
+        for attr in ('src', 'data-src', 'data-lazy-src', 'data-embed-src'):
+            m = re.search(rf'\b{attr}=["\']([^"\']+)["\']', tag, re.IGNORECASE)
+            if m:
+                u = _unescape_media_url(m.group(1), page_url)
+                if u.startswith('http') and not any(s in u.lower() for s in skip_iframes) and u not in iframes:
+                    iframes.append(u)
+
+    return {
+        'm3u8s': m3u8s,
+        'mpds': mpds,
+        'direct_list': labeled_direct,
+        'iframes': iframes,
+    }
 
 
-def extract_universal_video_info(url: str, auth_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """
-    Extracts video info from ANY yt-dlp supported site.
-    Falls back to iframe/m3u8 extraction for sites not natively supported.
-    Returns: title, uploader, duration, thumbnail, extractor (site name),
-             all video formats with heights/fps, all audio formats.
-    """
-    ydl_opts = get_base_ydl_opts(auth_config)
+def _parse_universal_formats(info: Dict[str, Any], default_direct_url: str = '') -> tuple:
+    """Parses yt-dlp info['formats'] into clean sorted (video_formats, audio_formats)."""
+    duration = info.get('duration', 0) or 0
+    formats = info.get('formats') or []
 
-    # Strategy 1: Try yt-dlp directly
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-    except Exception as primary_err:
-        # Strategy 2: Fallback — scrape page for embedded video/m3u8
-        err_str = str(primary_err)
-        if 'Unsupported URL' in err_str or 'Unable to extract' in err_str or 'No video formats' in err_str:
-            fallback_url = _scrape_fallback_url(url)
-            if fallback_url:
-                try:
-                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                        info = ydl.extract_info(fallback_url, download=False)
-                    # Override webpage_url with the original so result card shows correct link
-                    info['_original_url'] = url
-                    info['_resolved_via'] = fallback_url
-                except Exception as fallback_err:
-                    raise Exception(
-                        f"Site not directly supported and fallback extraction failed.\n"
-                        f"Primary: {err_str[:120]}\n"
-                        f"Fallback tried: {fallback_url}\n"
-                        f"Fallback error: {str(fallback_err)[:120]}"
-                    )
-            else:
-                raise Exception(
-                    f"Site not supported by yt-dlp and no embedded video player was found on the page.\n"
-                    f"Error: {err_str[:200]}"
-                )
-        else:
-            raise
-
-    title       = info.get('title') or info.get('fulltitle') or 'Unknown Title'
-    # m3u8 streams often just return 'master' as title — use original URL as fallback title
-    if title in ('master', 'Master', ''):
-        title = 'Video'
-    uploader    = info.get('uploader') or info.get('channel') or info.get('creator', '')
-    duration    = info.get('duration', 0) or 0
-    thumbnail   = info.get('thumbnail')
-    extractor   = info.get('extractor_key') or info.get('ie_key', 'Unknown')
-    # If resolved via fallback, show source site name from original URL
-    if info.get('_resolved_via'):
-        import urllib.parse
-        netloc = urllib.parse.urlparse(url).netloc.replace('www.', '')
-        extractor = netloc or extractor
-    webpage_url = info.get('_original_url') or info.get('webpage_url', url)
-    resolved_via = info.get('_resolved_via')
-    description = (info.get('description') or '')[:200]
-    view_count  = info.get('view_count', 0)
-    like_count  = info.get('like_count', 0)
-    upload_date = info.get('upload_date', '')
-
-    formats = info.get('formats', [])
-
-    # ---- Collect best audio size/bitrate for size estimation ----
+    # ---- Audio streams ----
     best_audio_size = 0
-    best_audio_abr  = 128
-
+    best_audio_abr = 128
     audio_formats = []
-    seen_audio_exts = set()
+    seen_audio_keys = set()
 
+    # Sort audio highest bitrate first
+    audio_candidates = [
+        f for f in formats
+        if f.get('vcodec') == 'none' and f.get('acodec') not in (None, 'none')
+    ]
+    audio_candidates.sort(key=lambda x: ((x.get('abr') or 0), (x.get('filesize') or x.get('filesize_approx') or 0)), reverse=True)
+
+    for f in audio_candidates:
+        abr = round(f.get('abr') or 0)
+        size = f.get('filesize') or f.get('filesize_approx') or 0
+        ext = f.get('ext', 'audio')
+        if size > best_audio_size:
+            best_audio_size = size
+            best_audio_abr = abr or 128
+        key = (ext, abr)
+        if key not in seen_audio_keys:
+            seen_audio_keys.add(key)
+            audio_formats.append({
+                'format_id': f.get('format_id', ''),
+                'ext': ext,
+                'abr': abr,
+                'size': format_bytes(size) if size else ('~' + format_bytes((abr * 1000 / 8) * duration) if (abr and duration) else 'Unknown'),
+                'codec': f.get('acodec', ''),
+                'direct_url': f.get('_direct_url') or default_direct_url,
+            })
+
+    # ---- Video streams ----
+    audio_exts = {'mp3', 'm4a', 'ogg', 'opus', 'wav', 'aac', 'flac', 'weba'}
+    raw_video_candidates = []
     for f in formats:
-        if f.get('vcodec') == 'none' and f.get('acodec') not in (None, 'none'):
-            abr  = f.get('abr') or 0
-            size = f.get('filesize') or f.get('filesize_approx') or 0
-            ext  = f.get('ext', 'audio')
-            if size > best_audio_size:
-                best_audio_size = size
-                best_audio_abr  = abr or 128
-            if ext not in seen_audio_exts:
-                seen_audio_exts.add(ext)
-                audio_formats.append({
-                    'format_id': f.get('format_id', ''),
-                    'ext': ext,
-                    'abr': abr,
-                    'size': format_bytes(size) if size else 'Unknown',
-                    'codec': f.get('acodec', ''),
-                })
+        vcodec = f.get('vcodec')
+        ext = (f.get('ext') or '').lower()
+        if vcodec == 'none':
+            continue
+        if vcodec is None and ext in audio_exts:
+            continue
+        raw_video_candidates.append(f)
 
-    # ---- Collect unique video formats by height ----
+    # Sort candidates so best fps/codec/bitrate/audio wins per tier
+    raw_video_candidates.sort(
+        key=lambda f: (
+            min(f.get('width') or 0, f.get('height') or 0) if (f.get('width') and f.get('height')) else (f.get('height') or f.get('width') or 0),
+            round(f.get('fps') or 0),
+            1 if f.get('acodec') not in (None, 'none') else 0,
+            f.get('tbr') or f.get('vbr') or 0,
+            f.get('filesize') or f.get('filesize_approx') or 0,
+        ),
+        reverse=True
+    )
+
     video_formats = []
-    seen_heights  = set()
+    seen_tiers = set()
 
-    for f in formats:
-        if f.get('vcodec') in (None, 'none'):
-            continue
+    for f in raw_video_candidates:
         height = f.get('height') or 0
-        if not height or height < 90:
-            continue
-        if height in seen_heights:
-            continue
-        seen_heights.add(height)
-
-        fps    = f.get('fps') or 0
+        width = f.get('width') or 0
+        is_vertical = bool(width and height and height > width)
+        eff_res = min(width, height) if (width and height) else (height or width)
+        fps = f.get('fps') or 0
         fps_int = round(fps) if fps else 0
-        size_v = f.get('filesize') or f.get('filesize_approx') or 0
-        total_size = (size_v + best_audio_size) if size_v > 0 else 0
+        fps_bucket = fps_int if fps_int >= 50 else 30
+        vcodec = f.get('vcodec') or ''
+        acodec = f.get('acodec')
+        has_audio = acodec not in (None, 'none')
+        tbr = f.get('tbr') or f.get('vbr') or 0
+        fmt_note = (f.get('format_note') or '').strip()
 
-        if total_size == 0 and duration:
-            vbr = f.get('vbr') or f.get('tbr') or 0
-            if vbr:
-                total_size = ((vbr + best_audio_abr) * 1000 / 8) * duration
-
-        # Resolution label
-        if height >= 2160:
-            res_lbl = '4K Ultra HD'
-        elif height >= 1440:
-            res_lbl = '2K Quad HD'
-        elif height >= 1080:
-            res_lbl = '1080p Full HD'
-        elif height >= 720:
-            res_lbl = '720p HD'
-        elif height >= 480:
-            res_lbl = '480p SD'
-        elif height >= 360:
-            res_lbl = '360p'
+        # Normalize codec label
+        vlow = vcodec.lower()
+        if 'avc' in vlow or 'h264' in vlow:
+            codec_short = 'H.264'
+        elif 'vp9' in vlow or 'vp09' in vlow:
+            codec_short = 'VP9'
+        elif 'av01' in vlow or 'av1' in vlow:
+            codec_short = 'AV1'
+        elif 'hevc' in vlow or 'h265' in vlow or 'hvc1' in vlow:
+            codec_short = 'H.265'
+        elif vcodec and vcodec != 'none':
+            codec_short = vcodec.split('.')[0][:12]
         else:
-            res_lbl = f'{height}p'
+            codec_short = 'MP4/Auto'
 
-        label = f"{res_lbl}" + (f" {fps_int}fps" if fps_int > 30 else "")
+        # Keep watermark/no_watermark distinct if noted (e.g. TikTok)
+        note_tag = 'nowm' if 'watermark' in fmt_note.lower() and 'no' in fmt_note.lower() else ''
+
+        if eff_res >= 90:
+            tier_key = (eff_res, fps_bucket, codec_short if codec_short != 'MP4/Auto' else '', note_tag)
+        else:
+            # Unknown resolution — deduplicate by bitrate bucket or format_id
+            tier_key = ('tbr', int(round(tbr / 100)) if tbr else f.get('format_id', ''), fmt_note)
+
+        if tier_key in seen_tiers:
+            continue
+        seen_tiers.add(tier_key)
+
+        size_v = f.get('filesize') or f.get('filesize_approx') or 0
+        total_size = (size_v + (0 if has_audio else best_audio_size)) if size_v > 0 else 0
+        if total_size == 0 and duration and tbr:
+            total_size = ((tbr + (0 if has_audio else best_audio_abr)) * 1000 / 8) * duration
+
+        # Human-readable resolution label
+        if eff_res >= 2160:
+            res_lbl = '4K Ultra HD'
+        elif eff_res >= 1440:
+            res_lbl = '2K Quad HD'
+        elif eff_res >= 1080:
+            res_lbl = '1080p Full HD'
+        elif eff_res >= 720:
+            res_lbl = '720p HD'
+        elif eff_res >= 540:
+            res_lbl = '540p'
+        elif eff_res >= 480:
+            res_lbl = '480p SD'
+        elif eff_res >= 360:
+            res_lbl = '360p'
+        elif eff_res >= 90:
+            res_lbl = f'{eff_res}p'
+        elif fmt_note:
+            res_lbl = fmt_note[:24]
+        elif tbr:
+            res_lbl = f"~{int(tbr)} kbps"
+        else:
+            res_lbl = 'Standard Quality'
+
+        label_parts = [res_lbl]
+        if is_vertical and eff_res >= 90:
+            label_parts.append("(Vertical)")
+        if fps_int >= 50:
+            label_parts.append(f"{fps_int}fps")
+        if fmt_note and fmt_note.lower() not in res_lbl.lower() and len(fmt_note) <= 18:
+            if any(w in fmt_note.lower() for w in ('watermark', 'hdr', 'source', 'hd', 'sd')):
+                label_parts.append(f"[{fmt_note}]")
+        label = " ".join(label_parts)
+
+        raw_fid = str(f.get('format_id', '') or '')
+        if f.get('_custom_format_id'):
+            fmt_selector = f['_custom_format_id']
+        elif raw_fid and has_audio:
+            fmt_selector = f"{raw_fid}/best[height<={height}]/best" if height else f"{raw_fid}/best"
+        elif raw_fid and acodec == 'none':
+            fmt_selector = f"{raw_fid}+bestaudio/{raw_fid}/bestvideo[height<={height}]+bestaudio/best" if height else f"{raw_fid}+bestaudio/best"
+        elif raw_fid:
+            fmt_selector = f"{raw_fid}+bestaudio/{raw_fid}/best"
+        elif height:
+            fmt_selector = f"bestvideo[height<={height}]+bestaudio/best[height<={height}]"
+        else:
+            fmt_selector = 'bestvideo+bestaudio/best'
+
         video_formats.append({
-            'format_id': f"bestvideo[height<={height}]+bestaudio/best[height<={height}]",
-            'height': height,
+            'format_id': fmt_selector,
+            'raw_format_id': raw_fid,
+            'height': eff_res if eff_res >= 90 else (height or 0),
+            'actual_height': height,
+            'width': width,
+            'is_vertical': is_vertical,
             'fps': fps_int,
+            'tbr': round(tbr) if tbr else 0,
             'label': label,
             'size_str': format_bytes(total_size) if total_size else 'Unknown',
-            'codec': f.get('vcodec', ''),
-            'ext': f.get('ext', 'mp4'),
+            'codec': codec_short,
+            'ext': f.get('ext', 'mp4') or 'mp4',
+            'has_audio': has_audio,
+            'direct_url': f.get('_direct_url') or default_direct_url,
         })
 
-    # Sort highest quality first
-    video_formats.sort(key=lambda x: x['height'], reverse=True)
+    video_formats.sort(key=lambda x: (x['height'], x['fps'], x['tbr']), reverse=True)
 
-    # Fallback entry if site doesn't report resolution height (e.g. direct/some social streams)
     if not video_formats and (formats or info.get('url')):
         f_size = info.get('filesize') or info.get('filesize_approx') or 0
         video_formats.append({
             'format_id': 'bestvideo+bestaudio/best',
+            'raw_format_id': 'best',
             'height': 720,
+            'actual_height': 720,
+            'width': 0,
+            'is_vertical': False,
             'fps': 30,
+            'tbr': 0,
             'label': 'Best Available Quality',
             'size_str': format_bytes(f_size) if f_size else 'Unknown',
-            'codec': info.get('vcodec', 'auto') or 'auto',
+            'codec': info.get('vcodec', 'Auto') or 'Auto',
             'ext': info.get('ext', 'mp4') or 'mp4',
+            'has_audio': True,
+            'direct_url': default_direct_url,
         })
+
+    return video_formats, audio_formats
+
+
+def _build_universal_result(
+    info: Dict[str, Any],
+    original_url: str,
+    resolved_via: Optional[str] = None,
+    http_headers: Optional[Dict[str, str]] = None,
+    page_meta: Optional[Dict[str, Any]] = None,
+    resources: Optional[List[Dict[str, Any]]] = None
+) -> Dict[str, Any]:
+    import urllib.parse
+
+    title = info.get('title') or info.get('fulltitle') or ''
+    if title in ('master', 'Master', 'index', 'playlist', 'video', ''):
+        title = (page_meta or {}).get('title') or title or 'Video'
+    if not title:
+        title = 'Video'
+
+    uploader = info.get('uploader') or info.get('channel') or info.get('creator') or (page_meta or {}).get('uploader', '')
+    duration = info.get('duration', 0) or 0
+    thumbnail = info.get('thumbnail') or (page_meta or {}).get('thumbnail')
+    extractor = info.get('extractor_key') or info.get('ie_key', 'Unknown')
+    if resolved_via:
+        netloc = urllib.parse.urlparse(original_url).netloc.replace('www.', '')
+        extractor = netloc or extractor
+
+    webpage_url = original_url or info.get('webpage_url', '')
+    download_url = resolved_via if resolved_via else (info.get('webpage_url') or original_url)
+    description = (info.get('description') or '')[:200]
+    view_count = info.get('view_count', 0)
+    like_count = info.get('like_count', 0)
+    upload_date = info.get('upload_date', '')
+
+    video_formats, audio_formats = _parse_universal_formats(info, default_direct_url=download_url)
 
     def _safe_int_str(val):
         if not val:
@@ -1144,9 +1424,9 @@ def extract_universal_video_info(url: str, auth_config: Optional[Dict[str, Any]]
         'thumbnail': thumbnail,
         'extractor': extractor,
         'webpage_url': webpage_url,
-        # The actual URL to pass to start_download_task (may differ from webpage_url for fallback cases)
-        'download_url': resolved_via if resolved_via else webpage_url,
+        'download_url': download_url,
         'resolved_via': resolved_via,
+        'http_headers': http_headers,
         'description': description,
         'view_count': _safe_int_str(view_count),
         'like_count': _safe_int_str(like_count),
@@ -1154,4 +1434,327 @@ def extract_universal_video_info(url: str, auth_config: Optional[Dict[str, Any]]
         'video_formats': video_formats,
         'audio_formats': audio_formats,
         'has_video': len(video_formats) > 0,
+        'resources': resources or [],
     }
+
+
+def _scrape_page_resources(page_url: str, base_ydl_opts: Dict[str, Any]) -> tuple:
+    """
+    Deep fallback scraper for any webpage:
+    Finds HLS (.m3u8), DASH (.mpd), multi-quality HTML5/JS direct MP4/WebM sources,
+    and embedded player iframes (up to 2 levels deep).
+    Returns (list_of_built_results, page_meta).
+    """
+    import urllib.parse
+
+    try:
+        html_text, final_url, ctype = _fetch_html_page(page_url, timeout=12)
+    except Exception:
+        return [], {}
+
+    # If the URL itself points directly to a video file
+    if not html_text and any(b in ctype for b in ('video/', 'audio/')):
+        try:
+            with yt_dlp.YoutubeDL(base_ydl_opts) as ydl:
+                info = ydl.extract_info(final_url, download=False)
+            res = _build_universal_result(info, page_url, resolved_via=final_url)
+            return [res], {'title': res['title']}
+        except Exception:
+            return [], {}
+
+    page_meta = _extract_page_meta(html_text, final_url)
+    cands = _extract_candidates_from_html(html_text, final_url)
+    results: List[Dict[str, Any]] = []
+    seen_targets = set()
+
+    def _try_ydl_extract(target_url: str, referer: str) -> Optional[Dict[str, Any]]:
+        if target_url in seen_targets:
+            return None
+        seen_targets.add(target_url)
+        opts = dict(base_ydl_opts)
+        hdrs = {'User-Agent': _DEFAULT_UA, 'Referer': referer}
+        opts['http_headers'] = hdrs
+        opts['referer'] = referer
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(target_url, download=False)
+            if info and (info.get('formats') or info.get('url')):
+                return _build_universal_result(
+                    info,
+                    original_url=page_url,
+                    resolved_via=target_url,
+                    http_headers=hdrs,
+                    page_meta=page_meta,
+                )
+        except Exception:
+            pass
+        return None
+
+    # 1. Try HLS (.m3u8) and DASH (.mpd) found directly on page
+    for stream_url in (cands['m3u8s'][:5] + cands['mpds'][:3]):
+        res = _try_ydl_extract(stream_url, final_url)
+        if res and res.get('has_video'):
+            results.append(res)
+
+    # 2. Group multi-quality direct media URLs (e.g. 1080p.mp4, 720p.mp4, 480p.mp4)
+    direct_list = cands['direct_list']
+    if direct_list:
+        synthetic_formats = []
+        base_dl_url = direct_list[0]['url']
+        for idx_d, d_item in enumerate(direct_list[:8]):
+            d_url = d_item['url']
+            if d_url in seen_targets:
+                continue
+            seen_targets.add(d_url)
+            inferred_h, inferred_lbl = _infer_quality_from_url(d_url, d_item.get('hint', ''))
+            sz = _head_media_size(d_url, referer=final_url)
+            ext_m = re.search(r'\.(mp4|webm|mov|m4v)(?:\?|$)', d_url, re.IGNORECASE)
+            ext = ext_m.group(1).lower() if ext_m else 'mp4'
+            synthetic_formats.append({
+                'format_id': f'direct_{idx_d}',
+                '_custom_format_id': 'best',
+                '_direct_url': d_url,
+                'height': inferred_h,
+                'width': 0,
+                'fps': 30,
+                'ext': ext,
+                'vcodec': ext,
+                'acodec': 'aac',
+                'filesize': sz,
+                'format_note': '' if inferred_h else inferred_lbl,
+            })
+
+        if synthetic_formats:
+            hdrs = {'User-Agent': _DEFAULT_UA, 'Referer': final_url}
+            synth_info = {
+                'id': re.sub(r'\W+', '', urllib.parse.urlparse(final_url).path)[-12:] or 'webvideo',
+                'title': page_meta.get('title') or 'Web Video',
+                'uploader': page_meta.get('uploader', ''),
+                'thumbnail': page_meta.get('thumbnail'),
+                'duration': 0,
+                'extractor_key': urllib.parse.urlparse(final_url).netloc.replace('www.', ''),
+                'webpage_url': page_url,
+                'formats': synthetic_formats,
+            }
+            res = _build_universal_result(
+                synth_info,
+                original_url=page_url,
+                resolved_via=base_dl_url,
+                http_headers=hdrs,
+                page_meta=page_meta,
+            )
+            results.append(res)
+
+    # 3. Embedded iframes (up to 6 non-ad iframes, 2 levels deep)
+    for iframe_url in cands['iframes'][:6]:
+        if len(results) >= 6:
+            break
+        # First try yt-dlp directly on the iframe
+        res = _try_ydl_extract(iframe_url, final_url)
+        if res and res.get('has_video'):
+            results.append(res)
+            continue
+
+        # Scrape inside the iframe HTML
+        try:
+            html2, final2, _ = _fetch_html_page(iframe_url, referer=final_url, timeout=10)
+            if not html2:
+                continue
+            meta2 = _extract_page_meta(html2, final2)
+            merged_meta = {
+                'title': page_meta.get('title') or meta2.get('title'),
+                'thumbnail': page_meta.get('thumbnail') or meta2.get('thumbnail'),
+                'uploader': page_meta.get('uploader') or meta2.get('uploader'),
+            }
+            cands2 = _extract_candidates_from_html(html2, final2)
+
+            found_in_iframe = False
+            for s2 in (cands2['m3u8s'][:4] + cands2['mpds'][:2]):
+                res2 = _try_ydl_extract(s2, final2)
+                if res2 and res2.get('has_video'):
+                    if not res2.get('thumbnail') and merged_meta.get('thumbnail'):
+                        res2['thumbnail'] = merged_meta['thumbnail']
+                    results.append(res2)
+                    found_in_iframe = True
+                    break
+
+            if not found_in_iframe and cands2['direct_list']:
+                synth2 = []
+                for idx2, d2 in enumerate(cands2['direct_list'][:8]):
+                    u2 = d2['url']
+                    if u2 in seen_targets:
+                        continue
+                    seen_targets.add(u2)
+                    ih, ilbl = _infer_quality_from_url(u2, d2.get('hint', ''))
+                    sz2 = _head_media_size(u2, referer=final2)
+                    ext_m = re.search(r'\.(mp4|webm|mov|m4v)(?:\?|$)', u2, re.IGNORECASE)
+                    ext = ext_m.group(1).lower() if ext_m else 'mp4'
+                    synth2.append({
+                        'format_id': f'iframe_direct_{idx2}',
+                        '_custom_format_id': 'best',
+                        '_direct_url': u2,
+                        'height': ih,
+                        'width': 0,
+                        'fps': 30,
+                        'ext': ext,
+                        'vcodec': ext,
+                        'acodec': 'aac',
+                        'filesize': sz2,
+                        'format_note': '' if ih else ilbl,
+                    })
+                if synth2:
+                    hdrs2 = {'User-Agent': _DEFAULT_UA, 'Referer': final2}
+                    res2 = _build_universal_result(
+                        {
+                            'id': 'embed_' + str(len(results) + 1),
+                            'title': merged_meta.get('title') or 'Embedded Video',
+                            'uploader': merged_meta.get('uploader', ''),
+                            'thumbnail': merged_meta.get('thumbnail'),
+                            'duration': 0,
+                            'extractor_key': urllib.parse.urlparse(page_url).netloc.replace('www.', ''),
+                            'webpage_url': page_url,
+                            'formats': synth2,
+                        },
+                        original_url=page_url,
+                        resolved_via=cands2['direct_list'][0]['url'],
+                        http_headers=hdrs2,
+                        page_meta=merged_meta,
+                    )
+                    results.append(res2)
+                    found_in_iframe = True
+
+            # One nested iframe hop (e.g. wrapper iframe -> player iframe)
+            if not found_in_iframe:
+                for sub_iframe in cands2['iframes'][:2]:
+                    res_sub = _try_ydl_extract(sub_iframe, final2)
+                    if res_sub and res_sub.get('has_video'):
+                        results.append(res_sub)
+                        break
+        except Exception:
+            pass
+
+    return results, page_meta
+
+
+def extract_universal_video_info(url: str, auth_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """
+    Extracts video info and all selectable qualities from ANY website:
+    1) Tries yt-dlp natively (1,750+ sites, including multi-video posts/carousels).
+    2) Falls back to deep HTML/JS/iframe/HLS/DASH scraper for unsupported sites
+       or pages with multiple embedded video resources.
+    """
+    url = _normalize_web_url(url)
+    ydl_opts = get_base_ydl_opts(auth_config)
+
+    primary_info = None
+    primary_err = None
+
+    # Strategy 1: Try yt-dlp directly
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            primary_info = ydl.extract_info(url, download=False)
+    except Exception as e:
+        primary_err = e
+
+    # Handle multi-video / carousel / playlist results from Strategy 1
+    if primary_info and ('entries' in primary_info or primary_info.get('_type') in ('playlist', 'multi_video')):
+        raw_entries = [e for e in (primary_info.get('entries') or []) if e]
+        if len(raw_entries) == 1:
+            e0 = raw_entries[0]
+            if e0.get('formats') or e0.get('url'):
+                if not e0.get('formats') and e0.get('url'):
+                    try:
+                        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                            e0 = ydl.extract_info(e0['url'], download=False)
+                    except Exception:
+                        pass
+                if e0 and e0.get('formats'):
+                    return _build_universal_result(e0, url)
+        elif len(raw_entries) > 1:
+            resources = []
+            first_built = None
+            for idx, entry in enumerate(raw_entries[:15]):
+                e_url = entry.get('webpage_url') or entry.get('url') or url
+                e_title = entry.get('title') or f"Video #{idx + 1}"
+                if entry.get('formats'):
+                    built = _build_universal_result(entry, e_url)
+                    if first_built is None:
+                        first_built = built
+                    resources.append({
+                        'index': idx + 1,
+                        'title': built['title'],
+                        'duration_str': built.get('duration_str', '00:00'),
+                        'url': e_url,
+                        'extractor': built.get('extractor', ''),
+                        'data': built,
+                    })
+                else:
+                    if first_built is None:
+                        try:
+                            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                                full_e = ydl.extract_info(e_url, download=False)
+                            first_built = _build_universal_result(full_e, e_url)
+                        except Exception:
+                            first_built = None
+                    resources.append({
+                        'index': idx + 1,
+                        'title': e_title,
+                        'duration_str': format_duration(entry.get('duration')),
+                        'url': e_url,
+                        'extractor': primary_info.get('extractor_key', ''),
+                        'data': first_built if (idx == 0 and first_built) else None,
+                    })
+            if first_built:
+                first_built['resources'] = resources
+                return first_built
+
+    # Single video result from Strategy 1
+    if primary_info and (primary_info.get('formats') or primary_info.get('url')):
+        built = _build_universal_result(primary_info, url)
+        # If Generic extractor returned no useful formats, also check deep scraper
+        ie_key = (primary_info.get('extractor_key') or '').lower()
+        if built.get('has_video') and not (ie_key == 'generic' and len(built.get('video_formats', [])) <= 1 and built['video_formats'][0].get('label') == 'Best Available Quality'):
+            return built
+        # Otherwise try Strategy 2 to see if richer multi-quality streams exist
+        scraped_results, _ = _scrape_page_resources(url, ydl_opts)
+        if scraped_results:
+            primary_res = scraped_results[0]
+            if len(scraped_results) > 1:
+                primary_res['resources'] = [
+                    {
+                        'index': i + 1,
+                        'title': r.get('title') or f"Video Resource #{i + 1}",
+                        'duration_str': r.get('duration_str', '00:00'),
+                        'url': r.get('download_url', url),
+                        'extractor': f"{len(r.get('video_formats', []))} qualities",
+                        'data': r,
+                    }
+                    for i, r in enumerate(scraped_results)
+                ]
+            return primary_res
+        if built.get('has_video'):
+            return built
+
+    # Strategy 2: Deep webpage resource scraper
+    scraped_results, _ = _scrape_page_resources(url, ydl_opts)
+    if scraped_results:
+        primary_res = scraped_results[0]
+        if len(scraped_results) > 1:
+            primary_res['resources'] = [
+                {
+                    'index': i + 1,
+                    'title': f"Resource #{i + 1}: {(r.get('title') or 'Video')[:45]}",
+                    'duration_str': r.get('duration_str', '00:00'),
+                    'url': r.get('download_url', url),
+                    'extractor': f"{len(r.get('video_formats', []))} qualities",
+                    'data': r,
+                }
+                for i, r in enumerate(scraped_results)
+            ]
+        return primary_res
+
+    err_str = str(primary_err) if primary_err else "No video streams found on this page."
+    raise Exception(
+        f"Could not extract any playable video stream from this website.\n"
+        f"Details: {err_str[:220]}"
+    )
